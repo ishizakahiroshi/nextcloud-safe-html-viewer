@@ -5,68 +5,191 @@ on:
     tags:
       - 'v*.*.*'
 
-permissions:
-  contents: write
+# Nothing is granted by default; each job asks for what it needs.
+permissions: {}
+
+# The release runs as three jobs so the App Store credentials never share a
+# process with code they do not need:
+#
+# - build: no environment, no secrets, read-only token, no Node. Packs the
+#   tracked tree of the tag commit with git archive, so the shipped js/main.js
+#   is exactly the committed one.
+# - bundle: no environment, no secrets, read-only token. Rebuilds js/main.js
+#   from the tag commit and compares it with the committed bundle. It produces
+#   nothing that publish uses; it only has to pass.
+# - publish: runs in the `release` environment (v* tags only, owner approval).
+#   Its only action is the first-party download-artifact pinned to a commit; the
+#   rest is our own shell. It verifies the tarball digest, creates (or, on a
+#   re-run, reuses) the GitHub Release with the preinstalled gh CLI, and signs
+#   that same local file for the App Store.
+#
+# Every action is pinned to a full commit SHA; .github/dependabot.yml keeps the
+# pins current. scripts/release-workflow.test.mjs checks this layout.
 
 jobs:
   build:
-    runs-on: ubuntu-latest
-    # The App Store credentials live in the `release` environment, which accepts
-    # only v* tags and waits for the owner's approval before this job starts.
-    environment: release
-    # App Store publishing is optional. Set the APPSTORE_TOKEN and APP_PRIVATE_KEY
-    # secrets in the `release` environment (see docs/release.md) to enable the
-    # final step. Without them that step is skipped and only the GitHub Release
-    # tarball is produced.
-    env:
-      APPSTORE_TOKEN: ${{ secrets.APPSTORE_TOKEN }}
-      APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+    name: Build tarball
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      sha256: ${{ steps.pack.outputs.sha256 }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          fetch-depth: 0
+          persist-credentials: false
 
-      - name: Setup Node
-        uses: actions/setup-node@v4
+      - name: Check the tag commit is on main
+        # Only reviewed history is released. The bundle itself is checked by the
+        # bundle job below, not by relying on an earlier CI run.
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git fetch --no-tags --quiet origin +refs/heads/main:refs/remotes/origin/main
+          if ! git merge-base --is-ancestor "$GITHUB_SHA" refs/remotes/origin/main; then
+            echo "::error::$GITHUB_REF_NAME ($GITHUB_SHA) is not on main."
+            exit 1
+          fi
+
+      - name: Pack app tarball (tracked files only)
+        id: pack
+        run: |
+          set -euo pipefail
+          tarball="safe_html_viewer-${GITHUB_REF_NAME}.tar.gz"
+          mkdir -p dist
+          git archive --format=tar --prefix=safe_html_viewer/ HEAD | tar -x -C dist
+          # Remove things that should never ship
+          rm -rf dist/safe_html_viewer/node_modules dist/safe_html_viewer/.git
+          rm -f dist/safe_html_viewer/.gitignore dist/safe_html_viewer/composer.lock
+          tar -czf "$tarball" -C dist safe_html_viewer/
+          sha256="$(sha256sum "$tarball" | cut -d' ' -f1)"
+          echo "sha256=$sha256" >> "$GITHUB_OUTPUT"
+          echo "$tarball sha256 $sha256" >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: release-tarball
+          path: safe_html_viewer-${{ github.ref_name }}.tar.gz
+          if-no-files-found: error
+          retention-days: 1
+
+  bundle:
+    name: Check the committed bundle
+    # Runs Node and the locked npm dependencies, so it gets nothing to protect:
+    # no environment, no secrets, a read-only token, and no artifact that any
+    # other job reads. A failure here stops the release before publish starts.
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ github.ref }}
+          persist-credentials: false
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version: '20'
-          cache: 'npm'
 
-      - name: Install JS deps and build
+      - name: Verify js/main.js matches a fresh build of the tag commit
         run: |
+          set -euo pipefail
           npm ci
-          npm run build
+          npx webpack --mode production --output-path "$RUNNER_TEMP/bundle"
+          cmp "$RUNNER_TEMP/bundle/main.js" js/main.js
+          cmp "$RUNNER_TEMP/bundle/main.js.LICENSE.txt" js/main.js.LICENSE.txt
 
-      - name: Prepare app tarball (exclude dev files)
+  publish:
+    name: Publish release
+    needs: [build, bundle]
+    runs-on: ubuntu-24.04
+    # The App Store credentials live in the `release` environment, which accepts
+    # only v* tags and waits for the owner's approval before this job starts.
+    # App Store publishing is optional: without APPSTORE_TOKEN and
+    # APP_PRIVATE_KEY in that environment (see docs/release.md) only the GitHub
+    # Release is produced.
+    environment: release
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: release-tarball
+          path: ${{ runner.temp }}/release
+
+      - name: Verify the tarball is the one the build job packed
+        working-directory: ${{ runner.temp }}/release
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
         run: |
-          mkdir -p dist
-          # Use git archive for a clean tree, then overlay the built js/main.js
-          git archive --format=tar --prefix=safe_html_viewer/ HEAD | tar -x -C dist
-          # Ensure built artifact is present (git archive does not include untracked, but js/main.js should be committed)
-          cp -f js/main.js dist/safe_html_viewer/js/main.js || true
-          # Remove things that should never ship
-          rm -rf dist/safe_html_viewer/node_modules || true
-          rm -rf dist/safe_html_viewer/.git || true
-          rm -f dist/safe_html_viewer/.gitignore dist/safe_html_viewer/composer.lock || true
-          cd dist
-          tar -czf ../safe_html_viewer-${GITHUB_REF_NAME}.tar.gz safe_html_viewer/
+          set -euo pipefail
+          tarball="safe_html_viewer-${GITHUB_REF_NAME}.tar.gz"
+          printf '%s  %s\n' "$EXPECTED_SHA256" "$tarball" | sha256sum -c -
 
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
-        with:
-          files: |
-            safe_html_viewer-${{ github.ref_name }}.tar.gz
-          draft: false
-          prerelease: false
-          generate_release_notes: true
+        # On a re-run (for example after a temporary App Store error) the release
+        # already exists. Reuse it only when its asset is byte-identical to the
+        # verified tarball; attach the tarball if the asset is missing; stop if a
+        # different file is there.
+        working-directory: ${{ runner.temp }}/release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          set -euo pipefail
+          tarball="safe_html_viewer-${GITHUB_REF_NAME}.tar.gz"
+          if ! release="$(gh api "repos/${GH_REPO}/releases/tags/${GITHUB_REF_NAME}" 2>/dev/null)"; then
+            gh release create "$GITHUB_REF_NAME" "$tarball" \
+              --verify-tag --title "$GITHUB_REF_NAME" --generate-notes
+            exit 0
+          fi
+          asset_digest="$(printf '%s' "$release" | jq -r --arg name "$tarball" \
+            '[.assets[] | select(.name == $name)] | if length == 0 then "absent" else (.[0].digest // "unknown") end')"
+          case "$asset_digest" in
+            absent)
+              echo "::notice::Release $GITHUB_REF_NAME exists without $tarball; attaching it."
+              gh release upload "$GITHUB_REF_NAME" "$tarball"
+              ;;
+            "sha256:$EXPECTED_SHA256")
+              echo "::notice::Release $GITHUB_REF_NAME already has this exact $tarball; reusing it."
+              ;;
+            *)
+              echo "::error::Release $GITHUB_REF_NAME already has a different $tarball ($asset_digest). Delete that asset and re-run all jobs."
+              exit 1
+              ;;
+          esac
 
       - name: Publish to Nextcloud App Store
-        # Runs only when the signing secrets are configured (see docs/release.md).
-        # The R0Wi action signs the tarball with APP_PRIVATE_KEY and registers the
-        # release with the App Store. Pinned to a specific commit on purpose.
-        if: ${{ env.APPSTORE_TOKEN != '' && env.APP_PRIVATE_KEY != '' }}
-        uses: R0Wi/nextcloud-appstore-push-action@a011fe619bcf6e77ddebc96f9908e1af4071b9c1
-        with:
-          app_name: safe_html_viewer
-          appstore_token: ${{ secrets.APPSTORE_TOKEN }}
-          download_url: https://github.com/${{ github.repository }}/releases/download/${{ github.ref_name }}/safe_html_viewer-${{ github.ref_name }}.tar.gz
-          app_private_key: ${{ secrets.APP_PRIVATE_KEY }}
-          nightly: false
+        # Signs the verified local tarball (the same bytes uploaded above) and
+        # registers the release. The App Store downloads the asset and checks it
+        # against this signature, so a changed asset is rejected.
+        working-directory: ${{ runner.temp }}/release
+        env:
+          APPSTORE_TOKEN: ${{ secrets.APPSTORE_TOKEN }}
+          APP_PRIVATE_KEY: ${{ secrets.APP_PRIVATE_KEY }}
+        run: |
+          set -euo pipefail
+          if [ -z "$APPSTORE_TOKEN" ] || [ -z "$APP_PRIVATE_KEY" ]; then
+            echo "::notice::App Store secrets are not set; only the GitHub Release was published."
+            exit 0
+          fi
+          tarball="safe_html_viewer-${GITHUB_REF_NAME}.tar.gz"
+          umask 077
+          keyfile="$(mktemp "$RUNNER_TEMP/appkey.XXXXXX")"
+          payload="$(mktemp "$RUNNER_TEMP/payload.XXXXXX")"
+          trap 'rm -f "$keyfile" "$payload"' EXIT
+          printf '%s\n' "$APP_PRIVATE_KEY" > "$keyfile"
+          signature="$(openssl dgst -sha512 -sign "$keyfile" "$tarball" | openssl base64 -A)"
+          rm -f "$keyfile"
+          download_url="https://github.com/${GITHUB_REPOSITORY}/releases/download/${GITHUB_REF_NAME}/${tarball}"
+          jq -n --arg download "$download_url" --arg signature "$signature" \
+            '{download: $download, signature: $signature, nightly: false}' > "$payload"
+          # The token goes in through stdin so it never appears in a process list.
+          printf 'Authorization: Token %s\n' "$APPSTORE_TOKEN" \
+            | curl --silent --show-error --fail --proto '=https' \
+                -X POST https://apps.nextcloud.com/api/v1/apps/releases \
+                -H @- -H 'Content-Type: application/json' \
+                --data-binary @"$payload"

@@ -84,3 +84,9 @@ jobs:
         # Fails when a bundled dependency changed without NOTICES.md being
         # regenerated (npm run notices).
         run: npm run notices:check
+
+      - name: Check the release workflow layout
+        # Keeps the signing secrets in a publish job whose only action is the
+        # pinned download-artifact and which runs no Node, keeps Node in a job
+        # that holds and hands on nothing, and every action pinned to a commit.
+        run: node --test scripts/release-workflow.test.mjs
