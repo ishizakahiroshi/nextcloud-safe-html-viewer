@@ -475,62 +475,69 @@ class RedactionService {
 		return $out;
 	}
 
+	/** Stands in for a whole text that a redaction rule could not scan. */
+	private const UNSCANNABLE = '[REDACTED-UNSCANNABLE]';
+
 	/**
 	 * Apply textual redactions (order matters for overlapping patterns).
+	 *
+	 * A rule whose regex errors out (PCRE backtrack, recursion or JIT stack limit) would
+	 * otherwise hand its input on unscanned, so the whole text is hidden instead.
 	 */
 	private function redactPatterns(string $text): string {
+		try {
+			return $this->applyRedactionRules($text);
+		} catch (\UnexpectedValueException $e) {
+			return self::UNSCANNABLE;
+		}
+	}
+
+	/**
+	 * Result of a preg_* call that has to succeed for the text to count as scanned.
+	 *
+	 * @throws \UnexpectedValueException when the regex engine gave up
+	 */
+	private static function scanned(?string $result): string {
+		if ($result === null) {
+			throw new \UnexpectedValueException(preg_last_error_msg());
+		}
+		return $result;
+	}
+
+	private function applyRedactionRules(string $text): string {
 		// 1. Email addresses
-		$text = preg_replace(
+		$text = self::scanned(preg_replace(
 			'/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/',
 			'[REDACTED-EMAIL]',
 			$text
-		) ?? $text;
+		));
 
 		// 2. Phone numbers (loose international / JP / US style).
-		// The character class allows spaces and parentheses, so a match can carry
-		// leading padding ("... (2026-07-17"). That padding has to be split off first
-		// and re-emitted afterwards so surrounding spacing is preserved.
-		// What survives is decided by how many digits the candidate actually carries:
-		// E.164 caps a phone number at 15 digits and the shortest JP number has 10, so
-		// a shorter run is an identifier that merely looks long — an employee or order
-		// number, a year-month pair — and redacting it hides the very content the
-		// reader opened the document for. ISO dates are dropped before counting because
-		// spaces are part of the match, so a run can span a date and a phone number at
-		// once ("090-1234-5678 2026-07-17") and a date alone must never count as one.
-		// Trade-off: 8-9 digit national numbers (e.g. HK, NO) are no longer matched.
-		$text = preg_replace_callback(
-			'/(?<!\w)(?:\+?[\d\s\-()]{7,}\d)(?!\w)/',
-			static function (array $m): string {
-				$lead = '';
-				$s = $m[0];
-				if (preg_match('/^[\s(]+/', $s, $pad) === 1) {
-					$lead = $pad[0];
-					$s = substr($s, strlen($lead));
-				}
-				$withoutDates = preg_replace('/\d{4}-\d{2}-\d{2}/', '', $s) ?? $s;
-				$digitCount = strlen(preg_replace('/\D+/', '', $withoutDates) ?? '');
-				if ($digitCount < 10 || $digitCount > 15) {
-					return $m[0];
-				}
-				return $lead . '[REDACTED-PHONE]';
-			},
+		// The run of digits and separators is taken possessively, so the engine never
+		// steps back through it: a long run of spaces, dashes or parentheses used to be
+		// re-scanned from every position, which is quadratic in its length. Where the
+		// number ends, and whether it touches a following word, is worked out in
+		// redactPhoneRun() instead. See there for how a run is judged.
+		$text = self::scanned(preg_replace_callback(
+			'/(?<!\w)\+?[\d\s\-()]{7,}+(?=(\w?))/',
+			static fn (array $m): string => self::redactPhoneRun($m[0], $m[1] !== ''),
 			$text
-		) ?? $text;
+		));
 
 		// 3. Private / localhost URLs (before IPv4 so full private URLs keep PRIVATE-URL label)
 		// Host labels internal/intranet/localhost require a host boundary (not mere prefixes).
-		$text = preg_replace(
+		$text = self::scanned(preg_replace(
 			'/\bhttps?:\/\/(?:(?:localhost|127\.0\.0\.1|::1)(?=[:\/\s<>"\']|$)|(?:10\.\d{1,3}\.\d{1,3}\.\d{1,3})|(?:192\.168\.\d{1,3}\.\d{1,3})|(?:172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})|(?:internal|intranet)(?=[:\/\s<>"\']|$))[^\s<>"\']*/i',
 			'[REDACTED-PRIVATE-URL]',
 			$text
-		) ?? $text;
+		));
 
 		// 4. IPv4 addresses (bare; URLs with private hosts already replaced above)
-		$text = preg_replace(
+		$text = self::scanned(preg_replace(
 			'/\b(?:(?:25[0-5]|2[0-4]\d|1?\d?\d)\.){3}(?:25[0-5]|2[0-4]\d|1?\d?\d)\b/',
 			'[REDACTED-IPV4]',
 			$text
-		) ?? $text;
+		));
 
 		// 5. Common credential patterns (query string, attributes, bare key=value).
 		// Capturing group required so $1 keeps the parameter name.
@@ -538,11 +545,11 @@ class RedactionService {
 		// practice, and Japanese prose has no ASCII whitespace to stop at, so an unbounded
 		// class swallowed the rest of the text node — "本節では auth: の考え方を説明します。"
 		// collapsed to "本節では auth=[REDACTED]".
-		$text = preg_replace(
+		$text = self::scanned(preg_replace(
 			'/\b(password|passwd|pwd|token|api[_-]?key|secret|auth|bearer)[=:][ \t]*[^&\s<>"\'\x80-\xFF]{3,256}/i',
 			'$1=[REDACTED]',
 			$text
-		) ?? $text;
+		));
 
 		// 6. Long opaque token-like strings (base64-ish, jwt-ish, etc) - heuristic.
 		// Do not include '/' so URL paths are not swallowed as one token.
@@ -554,13 +561,104 @@ class RedactionService {
 		// long enough to name itself, its own file name.
 		// So the length filter picks candidates and readsLikeIdentifier() lets the
 		// readable ones through. See docs/local/bugfix_redaction-long-identifiers-*.md.
-		$text = preg_replace_callback(
+		$text = self::scanned(preg_replace_callback(
 			'/\b[A-Za-z0-9+_=-]{24,}\b/',
 			fn (array $m): string => $this->readsLikeIdentifier($m[0]) ? $m[0] : '[REDACTED-SECRET]',
 			$text
-		) ?? $text;
+		));
 
 		return $text;
+	}
+
+	/**
+	 * Redact the phone numbers in one run of digits and separators.
+	 *
+	 * What survives is decided by how many digits a candidate actually carries:
+	 * E.164 caps a phone number at 15 digits and the shortest JP number has 10, so
+	 * a shorter run is an identifier that merely looks long — an employee or order
+	 * number, a year-month pair — and redacting it hides the very content the
+	 * reader opened the document for. ISO dates are dropped before counting because
+	 * spaces are part of the run, so a run can span a date and a phone number at
+	 * once ("090-1234-5678 2026-07-17") and a date alone must never count as one.
+	 * Trade-off: 8-9 digit national numbers (e.g. HK, NO) are no longer matched.
+	 *
+	 * A run can hold several numbers. A line break or two or more blank characters
+	 * (a list, a table column) separate candidates. Within a candidate that carries
+	 * more than 15 digits, each blank-separated token that is a whole number by itself
+	 * ("03-1234-5678 090-1234-5678", "ID 12345 090-1234-5678") is judged on its own.
+	 * Numbers split across a line break, or with two or more blanks inside them, are
+	 * not recognised.
+	 *
+	 * @param bool $touchesWord the run is directly followed by a word character
+	 */
+	private static function redactPhoneRun(string $run, bool $touchesWord): string {
+		$end = strlen($run);
+		// Digits glued to a following word ("5678abc") belong to that word.
+		if ($touchesWord) {
+			while ($end > 0 && self::isDigit($run[$end - 1])) {
+				$end--;
+			}
+		}
+		// A number ends with a digit; trailing separators go back unchanged.
+		while ($end > 0 && !self::isDigit($run[$end - 1])) {
+			$end--;
+		}
+		$tail = substr($run, $end);
+		$run = substr($run, 0, $end);
+		if ($run === '') {
+			return $tail;
+		}
+
+		$parts = preg_split('/(\s{2,}|\n)/', $run, -1, PREG_SPLIT_DELIM_CAPTURE);
+		if ($parts === false) {
+			throw new \UnexpectedValueException(preg_last_error_msg());
+		}
+		$out = '';
+		foreach ($parts as $i => $part) {
+			// Odd indices are the captured separators.
+			$out .= ($i % 2 === 1) ? $part : self::redactPhoneCandidate($part, true);
+		}
+		return $out . $tail;
+	}
+
+	/**
+	 * @param bool $splitWide try blank-separated tokens when the candidate is too long
+	 */
+	private static function redactPhoneCandidate(string $candidate, bool $splitWide): string {
+		// The run allows spaces and parentheses, so a candidate can carry leading padding
+		// ("... (2026-07-17") and trailing separators; both are kept outside the label.
+		$leadLength = strspn($candidate, " \t\n\r\v\f(");
+		$end = strlen($candidate);
+		while ($end > $leadLength && !self::isDigit($candidate[$end - 1])) {
+			$end--;
+		}
+		$lead = substr($candidate, 0, $leadLength);
+		$core = substr($candidate, $leadLength, $end - $leadLength);
+		$trail = substr($candidate, $end);
+
+		$withoutDates = self::scanned(preg_replace('/\d{4}-\d{2}-\d{2}/', '', $core));
+		$digitCount = strlen(self::scanned(preg_replace('/\D+/', '', $withoutDates)));
+		if ($digitCount >= 10 && $digitCount <= 15) {
+			return $lead . '[REDACTED-PHONE]' . $trail;
+		}
+		if ($digitCount <= 15 || !$splitWide) {
+			return $candidate;
+		}
+
+		$tokens = preg_split('/(\s+)/', $candidate, -1, PREG_SPLIT_DELIM_CAPTURE);
+		if ($tokens === false) {
+			throw new \UnexpectedValueException(preg_last_error_msg());
+		}
+		$out = '';
+		foreach ($tokens as $i => $token) {
+			$out .= ($i % 2 === 1) ? $token : self::redactPhoneCandidate($token, false);
+		}
+		return $out;
+	}
+
+	private static function isDigit(string $char): bool {
+		$code = ord($char);
+		return $code >= 0x30 && $code <= 0x39;
 	}
 
 	/**

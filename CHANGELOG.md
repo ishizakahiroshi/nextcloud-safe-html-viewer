@@ -10,6 +10,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - A file shared with "allow download" turned off is no longer served by the preview or raw route; both answer 403, as core's WebDAV does. Servers that allow viewing without download keep showing the preview. When a file is reachable through several mounts, the first one that may hand out the content is used instead of always the first one.
+- The phone number rule no longer slows down on long runs of spaces, dashes or parentheses; it used to take time quadratic in the length of such a run.
+- Phone numbers listed one per line, in columns, or one after another on a line (`03-1234-5678 090-1234-5678`, `ID 12345 090-1234-5678`) are redacted; a run carrying more than 15 digits used to be left alone as a whole. Numbers split across a line break or with two or more blanks inside them are not recognised.
+- A redaction rule that hits a regex engine limit no longer lets its text through unredacted; the whole text is shown as `[REDACTED-UNSCANNABLE]`.
 
 ## [0.1.6] - 2026-11-23
 

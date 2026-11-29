@@ -26,6 +26,7 @@ Intended as a **"best-effort safe preview"** helper to lower the chance of accid
 ## Limitations (important)
 
 - Redaction is heuristic-based and best-effort. Sophisticated or obfuscated secrets can still leak.
+- If a rule cannot finish scanning a piece of text (a regex engine limit), that whole text is shown as `[REDACTED-UNSCANNABLE]` instead of unredacted.
 - JavaScript inside the viewed HTML runs inside the sandbox. Malicious HTML can still attempt other things (popups, etc.).
 - Not a replacement for proper secret management or access control.
 - Only HTML is supported in v0.x. Markdown, PDF, Office formats are out of scope for initial release.
