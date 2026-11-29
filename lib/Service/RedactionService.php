@@ -686,7 +686,7 @@ class RedactionService {
 			foreach ($attrs as $attr) {
 				if ($node->hasAttribute($attr)) {
 					$val = $node->getAttribute($attr);
-					$new = $this->redactText($val);
+					$new = $this->redactText($val, true);
 					if ($new !== $val) {
 						$node->setAttribute($attr, $new);
 					}
@@ -708,14 +708,21 @@ class RedactionService {
 	 * phone number and the payload as a whole reads as an opaque token — which replaces
 	 * the image data and blanks out every inline image in the document. Data URIs that
 	 * are not base64 stay in scope, since those carry readable text.
+	 *
+	 * @param bool $isAttribute the text is an attribute value. There a payload may be
+	 *   wrapped over several lines, as `base64` and `openssl base64` print it: the browser
+	 *   drops the line breaks from the URL. A following line counts only if it is base64
+	 *   through to its end ("=" only as trailing padding), so "password=x" on the next line
+	 *   is still redacted. In text, a line break ends the payload.
 	 */
-	private function redactText(string $text): string {
+	private function redactText(string $text, bool $isAttribute = false): string {
 		if (stripos($text, ';base64,') === false) {
 			return $this->redactPatterns($text);
 		}
 
+		$wrapped = $isAttribute ? '(?:\r?\n[ \t]*[A-Za-z0-9+\/]++={0,2}(?![A-Za-z0-9+\/=%]))*' : '';
 		$parts = preg_split(
-			'/(data:[^\s"\'<>,)]*;base64,[A-Za-z0-9+\/=%]*)/i',
+			'/(data:[^\s"\'<>,)]*;base64,[A-Za-z0-9+\/=%]*' . $wrapped . ')/i',
 			$text,
 			-1,
 			PREG_SPLIT_DELIM_CAPTURE
