@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Documents that the parser used to stop on part-way are shown in full: an HTML5 document that leaves out `<html>`, a fragment with a top-level void element such as `<hr>` or `<img>`, and nesting deeper than 256 levels. Such a document is parsed again with `<html>`/`<body>` added around it; others keep their shape. Past 4096 levels the text fallback is used.
 - UTF-16 files with a byte order mark are read instead of showing two stray characters and a `<`.
 - Shift_JIS, EUC-JP, ISO-2022-JP and Windows-1252 / ISO-8859-1 documents declared in a `<meta>` tag are converted to UTF-8 as a whole, so `<script>` and `<style>` bodies no longer come back in the original encoding next to UTF-8 markup. The `<meta>` declaration in the preview now says `utf-8`. A document declared as one of these but already valid UTF-8 is kept as UTF-8.
+- A `<script` or `<style` written inside `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>` or `<noscript>`, or inside inline `<svg>` / `<math>`, no longer exempts the markup after it from redaction. Script and style bodies inside these elements and after `<plaintext>` are left to the parser again, so closing tags written inside them can be lost as before v0.1.4.
 
 ## [0.1.6] - 2026-11-23
 

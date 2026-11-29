@@ -364,8 +364,27 @@ class RedactionService {
 			}
 
 			$name = strtolower($name);
+			if ($name === 'plaintext') {
+				// Everything after it is text to the end of the document.
+				break;
+			}
+			if ($name === 'svg' || $name === 'math') {
+				// Inside foreign content <script>/<style> bodies are markup, not raw text,
+				// so nothing in there is stashed. A self-closed one holds nothing; a "/" that
+				// may belong to an unquoted attribute value ("<svg x=a/>") is not taken as
+				// self-closing, which errs towards stashing less.
+				if (preg_match('#(?:^<[a-zA-Z]+|[\s"\'])/$#', substr($html, $lt, $scan - $lt - 1)) === 1) {
+					continue;
+				}
+				$foreignEnd = $this->findForeignEnd($html, $name, $scan);
+				if ($foreignEnd === null) {
+					break;
+				}
+				$scan = $foreignEnd;
+				continue;
+			}
 			$isRawText = $name === 'script' || $name === 'style';
-			if (!$isRawText && $name !== 'textarea' && $name !== 'title') {
+			if (!$isRawText && !in_array($name, self::TEXT_ONLY_ELEMENTS, true)) {
 				continue;
 			}
 
@@ -380,8 +399,8 @@ class RedactionService {
 			}
 			$scan = $bodyEnd;
 
-			// <textarea>/<title> hold text too, but it is only skipped, never stashed: the
-			// point is that a "<script" written inside them is not read as a start tag.
+			// The text-only elements are only skipped, never stashed: the point is that a
+			// "<script" written inside them is not read as a start tag.
 			if (!$isRawText || $bodyEnd === $bodyStart) {
 				continue;
 			}
@@ -426,6 +445,52 @@ class RedactionService {
 		}
 
 		return [$m[2], $m[1] === '/', $lt + strlen($m[0])];
+	}
+
+	/**
+	 * Elements whose content the browser reads as text, so a "<script" or "<style" written
+	 * inside them starts nothing. <noscript> is one because the preview runs with scripting
+	 * enabled (the sandbox allows scripts).
+	 */
+	private const TEXT_ONLY_ELEMENTS = ['textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript'];
+
+	/**
+	 * Offset just past the end tag that closes the <svg> or <math> whose start tag ended at
+	 * $from, or null when it is never closed.
+	 *
+	 * Tags are read the same way as outside, so attribute values and comments are stepped
+	 * over, and nested elements of the same name are counted. CDATA sections are real in
+	 * foreign content and are stepped over whole.
+	 */
+	private function findForeignEnd(string $html, string $tag, int $from): ?int {
+		$depth = 1;
+		$scan = $from;
+		while (($lt = strpos($html, '<', $scan)) !== false) {
+			if (substr_compare($html, '<![CDATA[', $lt, 9) === 0) {
+				$end = strpos($html, ']]>', $lt + 9);
+				if ($end === false) {
+					return null;
+				}
+				$scan = $end + 3;
+				continue;
+			}
+			$token = $this->readTag($html, $lt);
+			if ($token === null) {
+				return null;
+			}
+			[$name, $isEndTag, $scan] = $token;
+			if ($name === null || strtolower($name) !== $tag) {
+				continue;
+			}
+			if ($isEndTag) {
+				if (--$depth === 0) {
+					return $scan;
+				}
+			} elseif (preg_match('#(?:^<[a-zA-Z]+|[\s"\'])/$#', substr($html, $lt, $scan - $lt - 1)) !== 1) {
+				$depth++;
+			}
+		}
+		return null;
 	}
 
 	/**
