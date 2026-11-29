@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - The phone number rule no longer slows down on long runs of spaces, dashes or parentheses; it used to take time quadratic in the length of such a run.
 - Phone numbers listed one per line, in columns, or one after another on a line (`03-1234-5678 090-1234-5678`, `ID 12345 090-1234-5678`) are redacted; a run carrying more than 15 digits used to be left alone as a whole. Numbers split across a line break or with two or more blanks inside them are not recognised.
 - A redaction rule that hits a regex engine limit no longer lets its text through unredacted; the whole text is shown as `[REDACTED-UNSCANNABLE]`.
+- The credential rule also catches key names that end in a keyword (`access_token=`, `DB_PASSWORD=`), blanks around `=` or `:`, quoted values and JSON members (`"password": "…"`), `Bearer` tokens shorter than the long-token rule, and the password in a URL (`https://user:…@host/`). Only the value is replaced; the key and separator are kept as written, so `auth: x` now reads `auth: [REDACTED]` rather than `auth=[REDACTED]`. English prose such as `secret = something` is redacted more often than before.
 
 ## [0.1.6] - 2026-11-23
 

@@ -505,6 +505,15 @@ class RedactionService {
 	}
 
 	private function applyRedactionRules(string $text): string {
+		// 0. Password in a URL's userinfo: the part after "user:" and before the "@" that
+		// precedes the host. Runs before the email rule, which would otherwise read the
+		// password and the host as one address and hide the host along with it.
+		$text = self::scanned(preg_replace(
+			'/(?<=:\/\/)([^\/\s:@<>"\']+):[^@\s\/<>"\']+@/',
+			'$1:[REDACTED]@',
+			$text
+		));
+
 		// 1. Email addresses
 		$text = self::scanned(preg_replace(
 			'/\b[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b/',
@@ -539,15 +548,20 @@ class RedactionService {
 			$text
 		));
 
-		// 5. Common credential patterns (query string, attributes, bare key=value).
-		// Capturing group required so $1 keeps the parameter name.
+		// 5. Common credential patterns (query string, attributes, bare key=value, JSON).
+		// $1 keeps the key and $2 the separator as written, so only the value changes.
+		// The key may end a longer name ("access_token", "DB_PASSWORD", "db.password"):
+		// the keyword only has to start after a character that is not a letter or digit,
+		// which "\b" did not allow after "_". It still has to end at the separator, so
+		// "token_count" and "author" stay. The separator takes blanks around "=" or ":"
+		// and a quote on either side ("password = x", "\"password\": \"x\"").
 		// The value is restricted to ASCII and bounded in length: credentials are ASCII in
 		// practice, and Japanese prose has no ASCII whitespace to stop at, so an unbounded
 		// class swallowed the rest of the text node — "本節では auth: の考え方を説明します。"
 		// collapsed to "本節では auth=[REDACTED]".
 		$text = self::scanned(preg_replace(
-			'/\b(password|passwd|pwd|token|api[_-]?key|secret|auth|bearer)[=:][ \t]*[^&\s<>"\'\x80-\xFF]{3,256}/i',
-			'$1=[REDACTED]',
+			'/(?<![A-Za-z0-9])(password|passwd|pwd|token|api[_-]?key|secret|auth|bearer)(["\']?[ \t]*[=:][ \t]*["\']?)[^&\s<>"\'\x80-\xFF]{3,256}/i',
+			'$1$2[REDACTED]',
 			$text
 		));
 
@@ -564,6 +578,15 @@ class RedactionService {
 		$text = self::scanned(preg_replace_callback(
 			'/\b[A-Za-z0-9+_=-]{24,}\b/',
 			fn (array $m): string => $this->readsLikeIdentifier($m[0]) ? $m[0] : '[REDACTED-SECRET]',
+			$text
+		));
+
+		// 7. Bearer tokens separated by a blank ("Authorization: Bearer x"), shorter than
+		// the long-token rule above picks up. The value has to carry a digit or one of
+		// _ ~ + / = so prose ("the bearer authentication") is left alone.
+		$text = self::scanned(preg_replace(
+			'/(?<![A-Za-z0-9])(bearer[ \t]+)(?=[A-Za-z0-9._~+\/=-]*[0-9_~+\/=])[A-Za-z0-9._~+\/=-]{8,}/i',
+			'$1[REDACTED]',
 			$text
 		));
 

@@ -20,7 +20,7 @@ Intended as a **"best-effort safe preview"** helper to lower the chance of accid
   - Phone-like numbers
   - IPv4 addresses
   - Private network URLs (`192.168.x.x`, `10.x`, `localhost`, etc.)
-  - Common secret patterns (`password=`, `token=`, `api_key=`, long base64-ish strings)
+  - Common secret patterns (`password=`, `token=`, `api_key=`, `Bearer` tokens, passwords in URLs, long base64-ish strings)
 - Clean separation: redaction happens in the viewer layer only
 
 ## Limitations (important)
