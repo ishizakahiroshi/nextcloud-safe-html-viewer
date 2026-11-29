@@ -17,14 +17,7 @@ class RedactionService {
 	 * Redact the provided HTML string.
 	 */
 	public function redact(string $html): string {
-		// A leading UTF-8 BOM would end up between the encoding PI below and the document,
-		// which makes libxml stop right after it and return an otherwise empty preview.
-		// Editors that default to BOM (Notepad, Excel's web export, PowerShell's
-		// ConvertTo-Html) hit this on every file. The PI already forces UTF-8, and the
-		// response declares charset=utf-8, so the BOM carries no information here.
-		if (str_starts_with($html, "\xEF\xBB\xBF")) {
-			$html = substr($html, 3);
-		}
+		$html = $this->toUtf8($html);
 
 		$trimmed = trim($html);
 		if ($trimmed === '') {
@@ -45,9 +38,10 @@ class RedactionService {
 		// the surrounding text where the long-token rule then redacts it — and serving that
 		// would delete the stashed body without a trace. The unstashed pass loses closing
 		// tags inside the body the way v0.1.3 did, but nothing disappears.
-		$out = $this->redactRoundtrip($html, true);
-		if ($out === null) {
-			$out = $this->redactRoundtrip($html, false);
+		$unparsable = false;
+		$out = $this->redactRoundtrip($html, true, $unparsable);
+		if ($out === null && !$unparsable) {
+			$out = $this->redactRoundtrip($html, false, $unparsable);
 		}
 
 		// Fall back to simple text redaction if the document cannot be parsed at all.
@@ -55,14 +49,150 @@ class RedactionService {
 	}
 
 	/**
+	 * Encodings a document may declare that are converted before parsing, keyed by the
+	 * lower-cased label (WHATWG Encoding labels). Anything else is left to libxml as before.
+	 */
+	private const LEGACY_CHARSETS = [
+		'shift_jis' => 'CP932', 'shift-jis' => 'CP932', 'sjis' => 'CP932', 'x-sjis' => 'CP932',
+		'ms_kanji' => 'CP932', 'csshiftjis' => 'CP932', 'windows-31j' => 'CP932',
+		'ms932' => 'CP932', 'cp932' => 'CP932',
+		'euc-jp' => 'eucJP-win', 'x-euc-jp' => 'eucJP-win', 'cseucpkdfmtjapanese' => 'eucJP-win',
+		'iso-2022-jp' => 'ISO-2022-JP-MS', 'csiso2022jp' => 'ISO-2022-JP-MS',
+		'windows-1252' => 'Windows-1252', 'cp1252' => 'Windows-1252', 'x-cp1252' => 'Windows-1252',
+		'iso-8859-1' => 'Windows-1252', 'iso8859-1' => 'Windows-1252', 'iso_8859-1' => 'Windows-1252',
+		'latin1' => 'Windows-1252', 'l1' => 'Windows-1252', 'us-ascii' => 'Windows-1252',
+		'ascii' => 'Windows-1252',
+	];
+
+	/** How far into the document a <meta> charset declaration is looked for. */
+	private const CHARSET_PRESCAN_BYTES = 8192;
+
+	/** A charset declaration inside one <meta> tag, as an attribute or in content="". */
+	private const META_CHARSET = '/(\bcharset\s*=\s*["\']?\s*)([A-Za-z0-9._:-]+)/i';
+
+	/**
+	 * Bring the whole document to UTF-8 before anything else looks at it.
+	 *
+	 * Everything downstream assumes UTF-8: the encoding PI given to libxml, the stashed
+	 * <script>/<style> bodies that go back verbatim, and the charset=utf-8 the response is
+	 * served with. A UTF-16 file stopped libxml at its first NUL byte, and a Shift_JIS one
+	 * came back with its markup converted by libxml but its stashed bodies in the original
+	 * bytes. So the encoding is decided once here — byte order mark, then a <meta>
+	 * declaration, then UTF-8 — and a converted document gets its declaration rewritten to
+	 * utf-8 so that libxml does not decode it a second time.
+	 */
+	private function toUtf8(string $html): string {
+		// A UTF-8 BOM would end up between the encoding PI and the document, which makes
+		// libxml stop right after it and return an otherwise empty preview.
+		if (str_starts_with($html, "\xEF\xBB\xBF")) {
+			return substr($html, 3);
+		}
+		if (!function_exists('mb_convert_encoding')) {
+			return $html;
+		}
+
+		if (str_starts_with($html, "\xFF\xFE")) {
+			$from = 'UTF-16LE';
+			$html = substr($html, 2);
+		} elseif (str_starts_with($html, "\xFE\xFF")) {
+			$from = 'UTF-16BE';
+			$html = substr($html, 2);
+		} else {
+			$label = $this->declaredCharset($html);
+			$from = $label === null ? null : (self::LEGACY_CHARSETS[$label] ?? null);
+			if ($from === null) {
+				return $html;
+			}
+			// Valid UTF-8 that carries non-ASCII bytes is not what a file in one of these
+			// encodings looks like; the declaration is wrong and the bytes are kept.
+			// (ISO-2022-JP is all ASCII, so it never takes this branch.)
+			if (preg_match('/[\x80-\xFF]/', $html) === 1 && mb_check_encoding($html, 'UTF-8')) {
+				$from = 'UTF-8';
+			}
+		}
+
+		$converted = $from === 'UTF-8' ? $html : mb_convert_encoding($html, 'UTF-8', $from);
+		if (!is_string($converted)) {
+			return $html;
+		}
+		return $this->declareUtf8($converted);
+	}
+
+	/**
+	 * Lower-cased charset label of the first <meta> declaring one near the start, or null.
+	 */
+	private function declaredCharset(string $html): ?string {
+		foreach ($this->metaTags($html, self::CHARSET_PRESCAN_BYTES) as [$start, $length]) {
+			if (preg_match(self::META_CHARSET, substr($html, $start, $length), $m) === 1) {
+				return strtolower($m[2]);
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Rewrite every <meta> charset declaration to utf-8.
+	 */
+	private function declareUtf8(string $html): string {
+		$out = '';
+		$emitted = 0;
+		foreach ($this->metaTags($html, strlen($html)) as [$start, $length]) {
+			$tag = substr($html, $start, $length);
+			$rewritten = preg_replace(self::META_CHARSET, '${1}utf-8', $tag);
+			if (!is_string($rewritten) || $rewritten === $tag) {
+				continue;
+			}
+			$out .= substr($html, $emitted, $start - $emitted) . $rewritten;
+			$emitted = $start + $length;
+		}
+		return $out . substr($html, $emitted);
+	}
+
+	/**
+	 * Offset and length of each <meta> start tag that begins before $limit.
+	 *
+	 * Walked like stashRawTextBodies() so that a "<meta" inside a comment, an attribute
+	 * value or a raw-text body is not taken for one.
+	 *
+	 * @return list<array{int, int}>
+	 */
+	private function metaTags(string $html, int $limit): array {
+		$tags = [];
+		$scan = 0;
+		while (($lt = strpos($html, '<', $scan)) !== false && $lt < $limit) {
+			$token = $this->readTag($html, $lt);
+			if ($token === null) {
+				break;
+			}
+			[$name, $isEndTag, $scan] = $token;
+			if ($name === null || $isEndTag) {
+				continue;
+			}
+			$name = strtolower($name);
+			if ($name === 'meta') {
+				$tags[] = [$lt, $scan - $lt];
+			} elseif (in_array($name, ['script', 'style', 'textarea', 'title'], true)) {
+				$end = $this->findRawTextEnd($html, $name, $scan);
+				if ($end === null) {
+					break;
+				}
+				$scan = $end;
+			}
+		}
+		return $tags;
+	}
+
+	/**
 	 * Run one parse / redact / serialize cycle over the document.
 	 *
 	 * @param bool $stashRawText hold <script>/<style> bodies out of the DOM
+	 * @param bool $unparsable set when the document cannot be parsed in full at all, so a
+	 *   pass without stashing would not help either
 	 *
 	 * @return string|null null when the cycle could not be completed: the document did not
 	 *   parse, serialization failed, or a stashed body did not survive the roundtrip
 	 */
-	private function redactRoundtrip(string $html, bool $stashRawText): ?string {
+	private function redactRoundtrip(string $html, bool $stashRawText, bool &$unparsable = false): ?string {
 		$rawTexts = [];
 		$rawTextMarker = null;
 		$parsable = $html;
@@ -78,9 +208,28 @@ class RedactionService {
 		// Parse with DOMDocument (tolerate real-world HTML)
 		$dom = new \DOMDocument();
 		libxml_use_internal_errors(true);
+		libxml_clear_errors();
 
 		// Prefix to force UTF-8 (stripped again after saveHTML)
 		$loaded = $dom->loadHTML('<?xml encoding="utf-8" ?>' . $parsable, LIBXML_HTML_NOIMPLIED | LIBXML_HTML_NODEFDTD);
+
+		// A fatal error means libxml stopped and dropped the rest of the document, while
+		// loadHTML() still reports success. Two inputs do that on ordinary files: a void
+		// element at the top level under NOIMPLIED (an HTML5 document that omits <html>,
+		// a fragment with <hr>), and nesting deeper than 256 levels. Both parse in full
+		// without NOIMPLIED and with PARSEHUGE, so only such a document is parsed again
+		// that way (and gets <html>/<body> around it); every other one keeps its shape.
+		if ($loaded && self::parseStoppedEarly()) {
+			libxml_clear_errors();
+			$dom = new \DOMDocument();
+			$loaded = $dom->loadHTML('<?xml encoding="utf-8" ?>' . $parsable, LIBXML_HTML_NODEFDTD | LIBXML_PARSEHUGE);
+			// Still cut off, or deeper than the recursive walks below should go: serving a
+			// partial DOM is what this is here to prevent, so the caller falls back instead.
+			if ($loaded && (self::parseStoppedEarly() || self::deeperThan($dom, self::MAX_DOM_DEPTH))) {
+				$unparsable = true;
+				$loaded = false;
+			}
+		}
 		libxml_clear_errors();
 
 		if (!$loaded || $dom->childNodes->length === 0) {
@@ -112,6 +261,49 @@ class RedactionService {
 		$restored = 0;
 		$out = $this->restoreRawTextBodies($out, (string)$rawTextMarker, $rawTexts, $restored);
 		return $restored === count($rawTexts) ? $out : null;
+	}
+
+	/**
+	 * Deepest element nesting the recursive DOM walks are given. libxml's own default stops
+	 * at 256; PARSEHUGE lifts that without any bound, and a 5 MiB upload of nested tags
+	 * would then take the PHP recursion of redactNode() and maskNonAscii() down with it.
+	 */
+	private const MAX_DOM_DEPTH = 4096;
+
+	/** Whether the last parse ended in a fatal libxml error, i.e. stopped part-way. */
+	private static function parseStoppedEarly(): bool {
+		foreach (libxml_get_errors() as $error) {
+			if ($error->level === LIBXML_ERR_FATAL) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether any node of the tree sits more than $limit levels below $root. Walked through
+	 * the sibling and parent links, so it needs neither recursion nor a stack.
+	 */
+	private static function deeperThan(\DOMNode $root, int $limit): bool {
+		$node = $root;
+		$depth = 0;
+		while (true) {
+			if ($node->firstChild !== null) {
+				$node = $node->firstChild;
+				if (++$depth > $limit) {
+					return true;
+				}
+				continue;
+			}
+			while (!$node->isSameNode($root) && $node->nextSibling === null) {
+				$node = $node->parentNode;
+				$depth--;
+			}
+			if ($node->isSameNode($root)) {
+				return false;
+			}
+			$node = $node->nextSibling;
+		}
 	}
 
 	/**

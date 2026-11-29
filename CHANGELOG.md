@@ -14,6 +14,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Phone numbers listed one per line, in columns, or one after another on a line (`03-1234-5678 090-1234-5678`, `ID 12345 090-1234-5678`) are redacted; a run carrying more than 15 digits used to be left alone as a whole. Numbers split across a line break or with two or more blanks inside them are not recognised.
 - A redaction rule that hits a regex engine limit no longer lets its text through unredacted; the whole text is shown as `[REDACTED-UNSCANNABLE]`.
 - The credential rule also catches key names that end in a keyword (`access_token=`, `DB_PASSWORD=`), blanks around `=` or `:`, quoted values and JSON members (`"password": "…"`), `Bearer` tokens shorter than the long-token rule, and the password in a URL (`https://user:…@host/`). Only the value is replaced; the key and separator are kept as written, so `auth: x` now reads `auth: [REDACTED]` rather than `auth=[REDACTED]`. English prose such as `secret = something` is redacted more often than before.
+- Documents that the parser used to stop on part-way are shown in full: an HTML5 document that leaves out `<html>`, a fragment with a top-level void element such as `<hr>` or `<img>`, and nesting deeper than 256 levels. Such a document is parsed again with `<html>`/`<body>` added around it; others keep their shape. Past 4096 levels the text fallback is used.
+- UTF-16 files with a byte order mark are read instead of showing two stray characters and a `<`.
+- Shift_JIS, EUC-JP, ISO-2022-JP and Windows-1252 / ISO-8859-1 documents declared in a `<meta>` tag are converted to UTF-8 as a whole, so `<script>` and `<style>` bodies no longer come back in the original encoding next to UTF-8 markup. The `<meta>` declaration in the preview now says `utf-8`. A document declared as one of these but already valid UTF-8 is kept as UTF-8.
 
 ## [0.1.6] - 2026-11-23
 
