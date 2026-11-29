@@ -15,6 +15,7 @@ use OCP\Files\File;
 use OCP\Files\IRootFolder;
 use OCP\Files\NotFoundException;
 use OCP\Files\NotPermittedException;
+use OCP\Files\Storage\ISharedStorage;
 use OCP\IL10N;
 use OCP\IRequest;
 use OCP\IURLGenerator;
@@ -128,7 +129,8 @@ class ViewController extends Controller {
 	}
 
 	/**
-	 * Login, ACL, HTML type, and size gate shared by raw() and preview().
+	 * Login, ACL, share download restriction, HTML type, and size gate shared by raw()
+	 * and preview().
 	 */
 	private function resolvePreviewableFile(int $fileId): File|Response {
 		$user = $this->userSession->getUser();
@@ -149,9 +151,26 @@ class ViewController extends Controller {
 			return $this->errorResponse('File not found or access denied', 404);
 		}
 
-		$node = $nodes[0];
-		if (!$node instanceof File || !$node->isReadable()) {
-			return $this->errorResponse('Not a readable file', 403);
+		// The same file id can be reachable through several mounts (own storage, a share,
+		// a share of a parent folder). Use the first one that may hand out the content.
+		$node = null;
+		$restrictedByShare = false;
+		foreach ($nodes as $candidate) {
+			if (!$candidate instanceof File || !$candidate->isReadable()) {
+				continue;
+			}
+			if (!$this->shareAllowsContent($candidate)) {
+				$restrictedByShare = true;
+				continue;
+			}
+			$node = $candidate;
+			break;
+		}
+		if ($node === null) {
+			return $this->errorResponse(
+				$restrictedByShare ? 'Download is disabled for this share' : 'Not a readable file',
+				403
+			);
 		}
 
 		// Only HTML (and .htm) — matches the Files file action and product scope
@@ -172,6 +191,38 @@ class ViewController extends Controller {
 		}
 
 		return $node;
+	}
+
+	/**
+	 * Whether a node reached through a share may hand out its content.
+	 *
+	 * A share can be created with "allow download" turned off. isReadable() does not
+	 * look at that, so without this check the raw route would return the body that
+	 * WebDAV refuses. The condition follows core's WebDAV ViewOnlyPlugin: the share's
+	 * canSeeContent() where the server has it (it also honours the admin setting that
+	 * allows viewing without download), otherwise the download attribute itself.
+	 * Wrapped storages are covered by instanceOfStorage(), and the share of a parent
+	 * folder applies to the files inside it. Anything that cannot be decided is denied.
+	 */
+	private function shareAllowsContent(File $node): bool {
+		try {
+			$storage = $node->getStorage();
+			if (!$storage->instanceOfStorage(ISharedStorage::class)) {
+				return true;
+			}
+			/** @var ISharedStorage $storage */
+			$share = $storage->getShare();
+			if (method_exists($share, 'canSeeContent')) {
+				return $share->canSeeContent() === true;
+			}
+			$attributes = $share->getAttributes();
+			if ($attributes === null) {
+				return true;
+			}
+			return $attributes->getAttribute('permissions', 'download') !== false;
+		} catch (\Throwable $e) {
+			return false;
+		}
 	}
 
 	private function errorResponse(string $message, int $status): Response {
