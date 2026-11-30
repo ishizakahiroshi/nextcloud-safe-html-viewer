@@ -96,6 +96,42 @@ class RedactionDocumentInputTest extends TestCase {
 		$this->assertStringNotContainsString('alice@example.com', $out);
 	}
 
+	public function testNestingPastTheDepthLimitIsFoundBeforeTheUnlimitedParse(): void {
+		// A document turned away for its depth after the parse without a depth limit has
+		// already been given that whole parse, so the nesting is estimated from the tags first.
+		$exceeds = new \ReflectionMethod(RedactionService::class, 'nestingExceeds');
+		if (PHP_VERSION_ID < 80100) {
+			$exceeds->setAccessible(true);
+		}
+		$limit = 4096;
+
+		// Start tags that are never closed, also behind a higher-priority element that keeps
+		// the end tags from closing anything.
+		$this->assertTrue($exceeds->invoke($this->service, str_repeat('<b>', 5000), $limit));
+		$this->assertTrue($exceeds->invoke($this->service, str_repeat('<b><div></b>', 3000), $limit));
+		// "/" inside an unquoted attribute value does not close the element.
+		$this->assertTrue($exceeds->invoke($this->service, str_repeat('<b x=a/>', 5000), $limit));
+
+		// What libxml closes on its own does not count: matched end tags, void and
+		// self-closed elements, start tags that close the current element, a repeated <body>,
+		// and markup inside <script>.
+		$this->assertFalse($exceeds->invoke($this->service, str_repeat('<div>', 300) . str_repeat('</div>', 300) . str_repeat('<span>x</span>', 5000), $limit));
+		$this->assertFalse($exceeds->invoke($this->service, str_repeat('<img src="a.png"><br><path d="M0"/>', 5000), $limit));
+		$this->assertFalse($exceeds->invoke($this->service, str_repeat('<p><b>text', 5000), $limit));
+		$this->assertFalse($exceeds->invoke($this->service, '<ul>' . str_repeat('<li>item', 5000) . '</ul>', $limit));
+		$this->assertFalse($exceeds->invoke($this->service, '<html><body>' . str_repeat('<body>', 5000) . '</body></html>', $limit));
+		$this->assertFalse($exceeds->invoke($this->service, '<script>' . str_repeat('<b>', 5000) . '</script>', $limit));
+	}
+
+	public function testDeepRunOfUnclosedStartTagsComesBackRedacted(): void {
+		// Turned away by the estimate before the unlimited parse, and still served redacted
+		// through the text fallback.
+		$html = str_repeat('<b>', 200000) . '<p>alice@example.com</p>';
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+		$this->assertStringNotContainsString('alice@example.com', $out);
+	}
+
 	public function testDeepDocumentWithinTheBudgetIsStillParsed(): void {
 		// Kept as a document (the stashed script comes back as written), not handed to the
 		// text fallback, which would redact inside the script.

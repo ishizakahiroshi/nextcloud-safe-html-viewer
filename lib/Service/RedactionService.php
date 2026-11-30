@@ -233,7 +233,11 @@ class RedactionService {
 			$tooCostly = false;
 			if ($loaded && self::parseStoppedEarly()) {
 				libxml_clear_errors();
-				$tooCostly = self::hugeParseCost($parsable) > self::HUGE_PARSE_BUDGET;
+				// A document nested past MAX_DOM_DEPTH is turned away after the parse below
+				// anyway, so the nesting is estimated first and such a document is not given
+				// a full parse with no depth limit at all.
+				$tooCostly = self::hugeParseCost($parsable) > self::HUGE_PARSE_BUDGET
+					|| $this->nestingExceeds($parsable, self::MAX_DOM_DEPTH);
 				if (!$tooCostly) {
 					$dom = new \DOMDocument();
 					$loaded = $dom->loadHTML('<?xml encoding="utf-8" ?>' . $parsable, LIBXML_HTML_NODEFDTD | LIBXML_PARSEHUGE);
@@ -328,6 +332,253 @@ class RedactionService {
 		$startTags = substr_count($html, '<') - $endTags;
 		$bodyStartTags = substr_count(strtolower($html), '<body');
 		return $startTags * ($endTags + $bodyStartTags);
+	}
+
+	/**
+	 * Elements taken to add no depth: libxml's empty elements, plus the HTML5 void elements
+	 * some libxml versions still open, which only errs towards a lower estimate.
+	 */
+	private const VOID_ELEMENTS = [
+		'area', 'base', 'basefont', 'bgsound', 'br', 'col', 'embed', 'frame', 'hr', 'img',
+		'input', 'isindex', 'keygen', 'link', 'meta', 'param', 'source', 'track', 'wbr',
+	];
+
+	/**
+	 * libxml's end tag priorities: an end tag closes the elements above its own start tag
+	 * only when none of them has a higher priority than it; otherwise it is ignored.
+	 */
+	private const END_TAG_PRIORITY = [
+		'div' => 150, 'td' => 160, 'th' => 160, 'tr' => 170, 'thead' => 180, 'tbody' => 180,
+		'tfoot' => 180, 'table' => 190, 'head' => 200, 'body' => 200, 'html' => 220,
+	];
+	private const DEFAULT_END_TAG_PRIORITY = 100;
+
+	/**
+	 * Elements a start tag closes while one of them is the current element, keyed by the
+	 * start tag: libxml's htmlStartClose table (2.11), as space-separated names.
+	 */
+	private const CLOSED_BY_START_TAG = [
+		'a' => 'a head',
+		'abbr' => 'head',
+		'acronym' => 'head',
+		'address' => 'head p ul',
+		'b' => 'head',
+		'bdo' => 'head',
+		'big' => 'head',
+		'blockquote' => 'head p',
+		'body' => 'head link p style title',
+		'br' => 'head',
+		'caption' => 'p',
+		'center' => 'b font head i p',
+		'cite' => 'head',
+		'code' => 'head',
+		'col' => 'caption col p',
+		'colgroup' => 'caption col colgroup p',
+		'dd' => 'address dir dt head listing menu p pre xmp',
+		'dfn' => 'head',
+		'dir' => 'head p',
+		'div' => 'head p',
+		'dl' => 'address dir dt head listing menu p pre xmp',
+		'dt' => 'address dd dir head listing menu p pre xmp',
+		'em' => 'head',
+		'fieldset' => 'a h1 h2 h3 h4 h5 h6 head legend listing p pre xmp',
+		'font' => 'head',
+		'form' => 'address dir dl form h1 h2 h3 h4 h5 h6 head hr listing menu ol p pre ul xmp',
+		'frameset' => 'head link p style title',
+		'h1' => 'head p',
+		'h2' => 'head p',
+		'h3' => 'head p',
+		'h4' => 'head p',
+		'h5' => 'head p',
+		'h6' => 'head p',
+		'head' => 'p',
+		'hr' => 'head p',
+		'i' => 'head',
+		'iframe' => 'head',
+		'img' => 'head',
+		'kbd' => 'head',
+		'li' => 'address dl h1 h2 h3 h4 h5 h6 head li listing p pre xmp',
+		'listing' => 'head p',
+		'map' => 'head',
+		'menu' => 'head p ul',
+		'noscript' => 'script',
+		'ol' => 'head p',
+		'optgroup' => 'option',
+		'option' => 'option',
+		'p' => 'b big h1 h2 h3 h4 h5 h6 head i p s small strike tt u',
+		'pre' => 'head p ul',
+		'q' => 'head',
+		's' => 'head',
+		'samp' => 'head',
+		'small' => 'head',
+		'span' => 'head',
+		'strike' => 'head',
+		'strong' => 'head',
+		'sub' => 'head',
+		'sup' => 'head',
+		'table' => 'a h1 h2 h3 h4 h5 h6 head listing p pre xmp',
+		'tbody' => 'caption col colgroup p tbody td tfoot th thead tr',
+		'td' => 'a b font i p span td th u',
+		'tfoot' => 'caption col colgroup p tbody td th thead tr',
+		'th' => 'a b font i p span td th u',
+		'thead' => 'caption col colgroup',
+		'title' => 'p',
+		'tr' => 'caption col colgroup p td th tr',
+		'tt' => 'head',
+		'u' => 'head',
+		'ul' => 'address dir head listing menu p pre xmp',
+		'var' => 'head',
+		'xmp' => 'head p',
+	];
+
+	/**
+	 * Whether elements in $html would be nested more than $limit levels deep, estimated from
+	 * the tags the way libxml opens and closes them: void and self-closed elements add no
+	 * level, an end tag closes up to its own start tag unless a higher-priority element is in
+	 * between, a start tag first closes what libxml's start tag table says it closes, a
+	 * misplaced <html>/<head>/<body> is dropped, text outside any element gets an implied <p>,
+	 * and <script>/<style> bodies are text. The <html> and <body> libxml adds itself are not
+	 * counted, so the estimate stays a level or two under libxml's depth (the check after
+	 * the parse still applies). Stops as soon as the limit is passed, so a deep document
+	 * costs only the tags up to that point.
+	 */
+	private function nestingExceeds(string $html, int $limit): bool {
+		$stack = [];
+		// Stack positions of the open elements per name, and of the open elements with a
+		// raised end tag priority per priority, so that an end tag finds both in constant time.
+		$positions = [];
+		$raised = [];
+		// Misplaced <html>/<head>/<body> start tags dropped so far.
+		$dropped = 0;
+		// Whether libxml has opened a <body> of its own for the content so far.
+		$impliedBody = false;
+		$scan = 0;
+
+		while (($lt = strpos($html, '<', $scan)) !== false) {
+			// Text where no element can hold it gets a <p> opened around it by libxml.
+			$top = $stack === [] ? null : $stack[count($stack) - 1];
+			if ((($top === null && !$impliedBody) || $top === 'html' || $top === 'head')
+				&& strspn($html, " \t\r\n", $scan, $lt - $scan) < $lt - $scan) {
+				while ($stack !== [] && str_contains(' ' . self::CLOSED_BY_START_TAG['p'] . ' ', ' ' . $stack[count($stack) - 1] . ' ')) {
+					self::popOpenElement($stack, $positions, $raised);
+				}
+				$positions['p'][] = count($stack);
+				$stack[] = 'p';
+				$impliedBody = true;
+			}
+
+			$token = $this->readTag($html, $lt);
+			if ($token === null) {
+				break;
+			}
+			[$name, $isEndTag, $scan] = $token;
+			if ($name === null) {
+				continue;
+			}
+			$name = strtolower($name);
+
+			if ($isEndTag) {
+				if ($name === 'html' || $name === 'head' || $name === 'body') {
+					// The end tag of a dropped start tag is dropped with it.
+					if ($dropped > 0) {
+						$dropped--;
+						continue;
+					}
+					// libxml opens <html> and <body> itself when the document leaves them out,
+					// at the bottom of the stack, so their end tags close everything.
+					if (!isset($positions[$name]) && $name !== 'head') {
+						while ($stack !== []) {
+							self::popOpenElement($stack, $positions, $raised);
+						}
+						$impliedBody = false;
+						continue;
+					}
+				}
+				if (!isset($positions[$name])) {
+					continue;
+				}
+				$own = $positions[$name][count($positions[$name]) - 1];
+				$priority = self::END_TAG_PRIORITY[$name] ?? self::DEFAULT_END_TAG_PRIORITY;
+				$blocked = false;
+				foreach ($raised as $raisedPriority => $at) {
+					if ($raisedPriority > $priority && $at[count($at) - 1] > $own) {
+						$blocked = true;
+						break;
+					}
+				}
+				if ($blocked) {
+					continue;
+				}
+				while (count($stack) > $own) {
+					self::popOpenElement($stack, $positions, $raised);
+				}
+				continue;
+			}
+
+			$closes = ' ' . (self::CLOSED_BY_START_TAG[$name] ?? '') . ' ';
+			while ($stack !== [] && str_contains($closes, ' ' . $stack[count($stack) - 1] . ' ')) {
+				self::popOpenElement($stack, $positions, $raised);
+			}
+			// A misplaced <html>/<head>/<body> is dropped (it still closed what it closes).
+			if (($name === 'html' && ($stack !== [] || $impliedBody))
+				|| ($name === 'head' && $stack !== [] && $stack !== ['html'])
+				|| ($name === 'body' && (isset($positions['body']) || $impliedBody))) {
+				$dropped++;
+				continue;
+			}
+			if (!in_array($name, ['html', 'head', 'body', 'title', 'meta', 'link', 'base', 'script', 'style'], true)) {
+				$impliedBody = true;
+			}
+			if (in_array($name, self::VOID_ELEMENTS, true)) {
+				continue;
+			}
+			// "/>" closes the element unless the "/" belongs to an unquoted attribute value,
+			// which libxml reads up to the ">" ("<b x=a/>" stays open).
+			$tag = substr($html, $lt, $scan - $lt);
+			if (str_ends_with($tag, '/>') && preg_match('#=\s*[^\s"\'>][^\s>]*/>$#', $tag) !== 1) {
+				continue;
+			}
+			if ($name === 'script' || $name === 'style') {
+				$end = $this->findRawTextEnd($html, $name, $scan);
+				if ($end === null) {
+					break;
+				}
+				$scan = $end;
+				continue;
+			}
+
+			$at = count($stack);
+			$stack[] = $name;
+			$positions[$name][] = $at;
+			$priority = self::END_TAG_PRIORITY[$name] ?? self::DEFAULT_END_TAG_PRIORITY;
+			if ($priority > self::DEFAULT_END_TAG_PRIORITY) {
+				$raised[$priority][] = $at;
+			}
+			if (count($stack) > $limit) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * @param list<string> $stack
+	 * @param array<string, list<int>> $positions
+	 * @param array<int, list<int>> $raised
+	 */
+	private static function popOpenElement(array &$stack, array &$positions, array &$raised): void {
+		$name = array_pop($stack);
+		array_pop($positions[$name]);
+		if ($positions[$name] === []) {
+			unset($positions[$name]);
+		}
+		$priority = self::END_TAG_PRIORITY[$name] ?? self::DEFAULT_END_TAG_PRIORITY;
+		if ($priority > self::DEFAULT_END_TAG_PRIORITY) {
+			array_pop($raised[$priority]);
+			if ($raised[$priority] === []) {
+				unset($raised[$priority]);
+			}
+		}
 	}
 
 	/** Whether the last parse ended in a fatal libxml error, i.e. stopped part-way. */
