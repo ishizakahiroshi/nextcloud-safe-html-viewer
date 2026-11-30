@@ -264,6 +264,10 @@ class RedactionService {
 		$this->foreignContentBrokenOut = false;
 		$this->afterPlaintext = false;
 		$this->afterFrameset = false;
+		$this->framesetNotOk = false;
+		$this->framesetSignalsLost = false;
+		$this->insideCertainTextElement = false;
+		$this->insideTemplate = false;
 		$this->stashMarker = $rawTextMarker;
 		$this->stashBodies = $rawTexts;
 		$this->stashInlined = [];
@@ -1004,10 +1008,50 @@ class RedactionService {
 	private bool $afterPlaintext = false;
 
 	/**
-	 * Whether the current pass has met a <frameset> element. From there to the end of the
-	 * document the browser ignores <script> and <style> tags, so their bodies are markup.
+	 * Whether the current pass has met a <frameset> element that the browser may let replace
+	 * the body (see browserMayUseFrameset()). From there to the end of the document the
+	 * browser ignores <script> and <style> tags, so their bodies are markup.
 	 */
 	private bool $afterFrameset = false;
+
+	/**
+	 * Whether the browser, reading the output, certainly ignores any <frameset> tag from here
+	 * on: it has met text or a start tag that ends the HTML parser's frameset-ok state, which
+	 * never comes back (see noteFramesetNotOk()).
+	 */
+	private bool $framesetNotOk = false;
+
+	/**
+	 * Whether the browser may read the output from here on differently from libxml's tree,
+	 * so that text and tags in that tree no longer tell what the browser has met. Set where a
+	 * raw-text body or a comment can end, or open something, at another place in the browser.
+	 */
+	private bool $framesetSignalsLost = false;
+
+	/**
+	 * Whether the walk is inside an HTML element that the browser certainly reads as text up
+	 * to its own end tag (see enterTextElement()).
+	 */
+	private bool $insideCertainTextElement = false;
+
+	/**
+	 * Whether the walk is inside an HTML <template>. The browser keeps a <frameset> in there
+	 * out of the document. What it meets in there does not count for a frameset after the
+	 * template: a template in the head leaves the body unstarted, and before the body starts
+	 * the browser uses a <frameset> whatever came before it.
+	 */
+	private bool $insideTemplate = false;
+
+	/**
+	 * Start tags after which the browser no longer lets a <frameset> replace the body: each
+	 * starts the body, and sets the HTML parser's frameset-ok flag to "not ok". <input> counts
+	 * unless its type is hidden.
+	 */
+	private const FRAMESET_NOT_OK_TAGS = [
+		'body', 'pre', 'listing', 'li', 'dd', 'dt', 'button', 'applet', 'marquee', 'object',
+		'table', 'area', 'br', 'embed', 'img', 'image', 'keygen', 'wbr', 'input', 'hr',
+		'textarea', 'xmp', 'iframe', 'select',
+	];
 
 	/**
 	 * The <script>/<style> bodies the current pass holds out of the document (see
@@ -1039,6 +1083,11 @@ class RedactionService {
 
 		if ($node->nodeType === XML_TEXT_NODE) {
 			$original = $node->nodeValue ?? '';
+			// Text other than blanks ends the browser's frameset-ok state, unless it sits in an
+			// element the browser reads as text.
+			if (!$shownAsText && preg_match('/[^\t\n\f\r \x00]/', $original) === 1) {
+				$this->noteFramesetNotOk();
+			}
 			$node->nodeValue = $this->redactText($original);
 			return;
 		}
@@ -1046,6 +1095,11 @@ class RedactionService {
 		// Comments and processing instructions are not shown, except where the browser
 		// reads them as text.
 		if ($node->nodeType === XML_COMMENT_NODE || $node->nodeType === XML_PI_NODE) {
+			// The browser also ends a comment at "--!>", where the rest of libxml's comment
+			// becomes markup.
+			if (!$shownAsText && $node->nodeType === XML_COMMENT_NODE && str_contains($node->nodeValue ?? '', '--!>')) {
+				$this->framesetSignalsLost = true;
+			}
 			if ($shownAsText) {
 				$original = $node->nodeValue ?? '';
 				$redacted = $this->redactShownText($original);
@@ -1067,8 +1121,12 @@ class RedactionService {
 			if ($tag === 'plaintext') {
 				$this->afterPlaintext = true;
 			}
-			if ($tag === 'frameset') {
+			if ($tag === 'frameset' && !$this->afterFrameset && $this->browserMayUseFrameset($ns, $shownAsText)) {
 				$this->afterFrameset = true;
+			}
+			if (!$shownAsText && !$insideForeignRoot && in_array($tag, self::FRAMESET_NOT_OK_TAGS, true)
+				&& !($tag === 'input' && strtolower($node->getAttribute('type')) === 'hidden')) {
+				$this->noteFramesetNotOk();
 			}
 			// An HTML element read as text inside an integration point ends at the first end
 			// tag of its name, which libxml may read as the end of a nested element of that
@@ -1087,6 +1145,11 @@ class RedactionService {
 				$readAsMarkup = !$shownAsText && (($insideSelect && $tag === 'style') || $this->afterFrameset);
 				$asText = $shownAsText || $readAsMarkup;
 				$foreign = $ns !== 'html' || ($insideForeignRoot && $this->foreignContentBrokenOut);
+				// In an HTML script body, a "<!--" (with a "<script" after it) can make the browser
+				// read past the first "</script>", over what libxml has after the element.
+				if ($tag === 'script' && !$asText && !$foreign && str_contains($this->rawTextBody($node), '<!--')) {
+					$this->framesetSignalsLost = true;
+				}
 				if ($asText || $foreign) {
 					$this->redactRawTextBody($node, $foreign, $asText, $readAsMarkup);
 				}
@@ -1117,13 +1180,122 @@ class RedactionService {
 			}
 
 			// Recurse
+			$entersTextElement = !$shownAsText && in_array($tag, self::SHOWN_AS_TEXT_ELEMENTS, true);
+			$outerTextElement = $this->insideCertainTextElement;
+			$outerTemplate = $this->insideTemplate;
+			if ($entersTextElement) {
+				$this->insideCertainTextElement = $this->enterTextElement($node, $tag, $insideForeignRoot);
+			}
+			if ($tag === 'template' && !$shownAsText && !$insideForeignRoot) {
+				$this->insideTemplate = true;
+			}
 			$insideForeignRoot = $insideForeignRoot || $tag === 'svg' || $tag === 'math';
 			$shownAsText = $shownAsText || in_array($tag, self::SHOWN_AS_TEXT_ELEMENTS, true);
 			$insideSelect = $insideSelect || $tag === 'select';
 			foreach (iterator_to_array($node->childNodes) as $child) {
 				$this->redactNode($child, $ns, $node, $insideForeignRoot, $shownAsText, $insideSelect);
 			}
+			$this->insideCertainTextElement = $outerTextElement;
+			$this->insideTemplate = $outerTemplate;
 		}
+	}
+
+	/**
+	 * Note text or a start tag after which the browser ignores <frameset>, as long as libxml's
+	 * tree still tells what the browser meets.
+	 */
+	private function noteFramesetNotOk(): void {
+		if (!$this->framesetSignalsLost && !$this->foreignContentBrokenOut && !$this->insideTemplate) {
+			$this->framesetNotOk = true;
+		}
+	}
+
+	/**
+	 * Whether the browser may let a <frameset> element of libxml's tree replace the body, so
+	 * that from there on it ignores <script> and <style> tags. It does not where it has already
+	 * met text or one of FRAMESET_NOT_OK_TAGS, inside a template, inside svg / math, where the
+	 * frameset is a foreign element, and inside an element it reads as text, where the tag is
+	 * text. When that cannot be told, the frameset counts as used.
+	 *
+	 * @param string $ns namespace worked out for the frameset (see foreignNamespaceOf())
+	 * @param bool $shownAsText the frameset sits inside an element in SHOWN_AS_TEXT_ELEMENTS
+	 *   or after <plaintext>
+	 */
+	private function browserMayUseFrameset(string $ns, bool $shownAsText): bool {
+		if ($this->framesetNotOk) {
+			return false;
+		}
+		if ($this->foreignContentBrokenOut) {
+			return true;
+		}
+		if ($ns !== 'html' || ($this->insideTemplate && !$this->framesetSignalsLost)) {
+			return false;
+		}
+		return !($shownAsText && $this->insideCertainTextElement);
+	}
+
+	/**
+	 * Called on an element in SHOWN_AS_TEXT_ELEMENTS that no such element encloses. Returns
+	 * whether the browser reads everything libxml has inside it as text: an HTML element
+	 * outside svg / math, whose end tag the browser does not meet early. The browser ends it
+	 * at the first "</" and its name, which libxml can have inside it in a nested element of
+	 * that name, a comment, an attribute value or a script / style body. Where it may end
+	 * early, what libxml has after that is markup for the browser, and libxml's tree no longer
+	 * tells what the browser meets.
+	 */
+	private function enterTextElement(\DOMElement $element, string $tag, bool $insideForeignRoot): bool {
+		if ($insideForeignRoot || $this->foreignContentBrokenOut) {
+			return false;
+		}
+		if ($this->mayEndEarly($element, '</' . $tag)) {
+			$this->framesetSignalsLost = true;
+			return false;
+		}
+		return true;
+	}
+
+	/**
+	 * Whether anything inside $element can put $endTag into the output: an element of the
+	 * same name, or the text of a node or an attribute value (stashed bodies included).
+	 */
+	private function mayEndEarly(\DOMElement $element, string $endTag): bool {
+		$name = substr($endTag, 2);
+		foreach ($element->childNodes as $child) {
+			if ($child instanceof \DOMElement) {
+				if (strtolower($child->tagName) === $name || $this->mayEndEarly($child, $endTag)) {
+					return true;
+				}
+				foreach ($child->attributes as $attribute) {
+					if (stripos($attribute->value, $endTag) !== false) {
+						return true;
+					}
+				}
+			} elseif (stripos($this->withStashedBodies($child->nodeValue ?? ''), $endTag) !== false) {
+				return true;
+			}
+		}
+		return false;
+	}
+
+	/** The text of a <script>/<style> element as it goes out, stashed bodies included. */
+	private function rawTextBody(\DOMElement $element): string {
+		$body = '';
+		foreach ($element->childNodes as $child) {
+			$body .= $this->withStashedBodies($child->nodeValue ?? '');
+		}
+		return $body;
+	}
+
+	/** $text with the stashed bodies its placeholders stand for, without noting them as put back. */
+	private function withStashedBodies(string $text): string {
+		if ($this->stashMarker === null || !str_contains($text, $this->stashMarker)) {
+			return $text;
+		}
+		return self::scanned(preg_replace_callback(
+			'/' . $this->stashMarker . '(\d+)E/',
+			fn (array $m): string => $this->stashBodies[(int)$m[1]] ?? $m[0],
+			$text
+		));
 	}
 
 	/**

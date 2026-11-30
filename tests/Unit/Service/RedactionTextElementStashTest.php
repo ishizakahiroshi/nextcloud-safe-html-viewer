@@ -383,6 +383,41 @@ class RedactionTextElementStashTest extends TestCase {
 			'script after select style' => ["<select><style><textarea></style><script>var m='alice@example.com'</script></select>", 'textarea'],
 			'comment after the select' => ['<p>a</p><select><style><textarea></style></select><!--alice@example.com-->', 'textarea'],
 			'style after frameset' => ['<frameset><style><noframes></style><!--alice@example.com--></frameset>', 'noframes'],
+			// The browser still lets these framesets replace the body.
+			'style after frameset after an empty div' => ['<div></div><frameset><style><noframes></style><!--alice@example.com--></frameset>', 'noframes'],
+			'style after frameset after blanks' => ['<p> </p><frameset><style><noframes></style><!--alice@example.com--></frameset>', 'noframes'],
+			'style after frameset after a title' => ['<title>a</title><frameset><style><noframes></style><!--alice@example.com--></frameset>', 'noframes'],
+			'style after frameset after a closed noscript' => ['<noscript></noscript><frameset><style><noframes></style><!--alice@example.com--></frameset>', 'noframes'],
+			'style after frameset in foreignObject' => ['<svg><foreignObject><frameset><style><noframes></style><!--alice@example.com--></frameset></foreignObject></svg>', 'noframes'],
+			// A template ends before the style, which is in the select again.
+			'select style after a template' => ['<select><template></template><style><textarea></style><!--alice@example.com--></select>', 'textarea'],
+		];
+	}
+
+	/**
+	 * @dataProvider scriptsAfterFramesetsTheBrowserIgnores
+	 */
+	public function testKeepsScriptAfterFramesetTheBrowserIgnores(string $html, string $script): void {
+		// The browser lets a <frameset> replace the body only while the document has shown
+		// nothing and started no body, and reads one inside a text element, a template or svg
+		// as something else. The script after such a frameset is a script, and runs as written.
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString($script, $out);
+	}
+
+	/**
+	 * @return array<string, array{string, string}>
+	 */
+	public static function scriptsAfterFramesetsTheBrowserIgnores(): array {
+		$script = '<script>if(1<2){}</script>';
+		return [
+			'after text' => ['<p>Hello</p><frameset></frameset><script>for(var i=0;i<3;i++){}</script>', '<script>for(var i=0;i<3;i++){}</script>'],
+			'after a body tag' => ['<body><frameset></frameset>' . $script, $script],
+			'in textarea' => ['<textarea><frameset></textarea>' . $script, $script],
+			'in xmp' => ['<xmp><frameset></xmp>' . $script, $script],
+			'in template' => ['<template><frameset></template>' . $script, $script],
+			'in noscript' => ['<noscript><frameset></noscript>' . $script, $script],
+			'in svg' => ['<svg><frameset></frameset></svg>' . $script, $script],
 		];
 	}
 
