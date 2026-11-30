@@ -533,9 +533,10 @@ class RedactionService {
 				continue;
 			}
 			// "/>" closes the element unless the "/" belongs to an unquoted attribute value,
-			// which libxml reads up to the ">" ("<b x=a/>" stays open).
+			// which libxml reads up to the ">" ("<b x=a/>" stays open, and so does "<b x=/>",
+			// whose value is the "/" itself).
 			$tag = substr($html, $lt, $scan - $lt);
-			if (str_ends_with($tag, '/>') && preg_match('#=\s*[^\s"\'>][^\s>]*/>$#', $tag) !== 1) {
+			if (str_ends_with($tag, '/>') && preg_match('#=\s*[^\s"\'>][^\s>]*>$#', $tag) !== 1) {
 				continue;
 			}
 			if ($name === 'script' || $name === 'style') {

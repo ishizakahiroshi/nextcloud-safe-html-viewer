@@ -111,6 +111,13 @@ class RedactionDocumentInputTest extends TestCase {
 		$this->assertTrue($exceeds->invoke($this->service, str_repeat('<b><div></b>', 3000), $limit));
 		// "/" inside an unquoted attribute value does not close the element.
 		$this->assertTrue($exceeds->invoke($this->service, str_repeat('<b x=a/>', 5000), $limit));
+		// Also when the "/" is the whole value, with or without blanks after the "=".
+		$this->assertTrue($exceeds->invoke($this->service, str_repeat('<b x=/>', 5000), $limit));
+		$this->assertTrue($exceeds->invoke($this->service, str_repeat('<b x= />', 5000), $limit));
+		$this->assertTrue($exceeds->invoke($this->service, str_repeat("<b x=\n/>", 5000), $limit));
+		// A quoted value ends at its quote, so "/>" after it still closes the element.
+		$this->assertFalse($exceeds->invoke($this->service, str_repeat('<b x="a"/>', 5000), $limit));
+		$this->assertFalse($exceeds->invoke($this->service, str_repeat('<b x=a />', 5000), $limit));
 
 		// What libxml closes on its own does not count: matched end tags, void and
 		// self-closed elements, start tags that close the current element, a repeated <body>,
