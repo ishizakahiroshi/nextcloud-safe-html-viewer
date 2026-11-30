@@ -215,7 +215,9 @@ for (const [text, meta] of ordered) {
 const rendered = lines.join('\n')
 
 if (process.argv.includes('--check')) {
-	const current = existsSync(OUT) ? readFileSync(OUT, 'utf8') : ''
+	// Compared with line endings normalised: a checkout with core.autocrlf=true has a CRLF
+	// NOTICES.md whose content is identical to the LF file this script writes.
+	const current = existsSync(OUT) ? readFileSync(OUT, 'utf8').replace(/\r\n/g, '\n') : ''
 	if (current !== rendered) {
 		console.error('NOTICES.md is out of date. Run: npm run notices')
 		process.exit(1)

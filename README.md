@@ -37,7 +37,7 @@ See [SECURITY.md](./SECURITY.md) for reporting and more details.
 
 ### From GitHub Release (recommended for manual install)
 
-1. Go to Releases and download the `safe_html_viewer-vX.Y.Z.tar.gz` (or .tar.gz.sig if you verify signature).
+1. Go to Releases and download the `safe_html_viewer-vX.Y.Z.tar.gz`. It holds the files the app runs on (plus the bundle source, licences and notices); the build files, tests and docs are in this repository.
 2. Extract to your Nextcloud `apps/` directory as `safe_html_viewer/`.
 3. Run:
    ```sh
