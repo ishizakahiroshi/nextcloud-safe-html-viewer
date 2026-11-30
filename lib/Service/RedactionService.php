@@ -239,6 +239,7 @@ class RedactionService {
 				$tooCostly = self::hugeParseCost($parsable) > self::HUGE_PARSE_BUDGET
 					|| $this->nestingExceeds($parsable, self::MAX_DOM_DEPTH);
 				if (!$tooCostly) {
+					$this->unlimitedParses++;
 					$dom = new \DOMDocument();
 					$loaded = $dom->loadHTML('<?xml encoding="utf-8" ?>' . $parsable, LIBXML_HTML_NODEFDTD | LIBXML_PARSEHUGE);
 				}
@@ -319,6 +320,13 @@ class RedactionService {
 	 * cannot parse within its default depth goes to the text fallback instead.
 	 */
 	private const HUGE_PARSE_BUDGET = 400_000_000;
+
+	/**
+	 * Parses this instance has run with PARSEHUGE. Read by the tests only, so they can tell
+	 * a document turned away before that parse from one turned away after it (both end in
+	 * the same text fallback).
+	 */
+	private int $unlimitedParses = 0;
 
 	/**
 	 * Upper bound on the open elements libxml walks through while parsing $html without a

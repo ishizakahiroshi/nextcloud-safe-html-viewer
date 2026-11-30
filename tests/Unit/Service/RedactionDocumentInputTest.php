@@ -133,10 +133,15 @@ class RedactionDocumentInputTest extends TestCase {
 	public function testDeepRunOfUnclosedStartTagsComesBackRedacted(): void {
 		// Turned away by the estimate before the unlimited parse, and still served redacted
 		// through the text fallback.
-		$html = str_repeat('<b>', 200000) . '<p>alice@example.com</p>';
-		$out = $this->service->redact($html);
-		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
-		$this->assertStringNotContainsString('alice@example.com', $out);
+		// The depth check after the parse sends these to the text fallback as well, so the
+		// output alone cannot tell whether the parse without a depth limit was skipped.
+		foreach (['<b>', '<b x=/>', '<b x= />'] as $tag) {
+			$service = new RedactionService();
+			$out = $service->redact(str_repeat($tag, 200000) . '<p>alice@example.com</p>');
+			$this->assertStringContainsString('[REDACTED-EMAIL]', $out, $tag);
+			$this->assertStringNotContainsString('alice@example.com', $out, $tag);
+			$this->assertSame(0, $this->unlimitedParses($service), $tag);
+		}
 	}
 
 	public function testDeepDocumentWithinTheBudgetIsStillParsed(): void {
@@ -149,6 +154,17 @@ class RedactionDocumentInputTest extends TestCase {
 		$this->assertStringContainsString('DEEPMARK', $out);
 		$this->assertStringContainsString('var k = "aB3xY9qZ7wL2mN5pR8sT1uV4kJ6hG0fD";', $out);
 		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+		// It got there through the parse without a depth limit.
+		$this->assertGreaterThan(0, $this->unlimitedParses($this->service));
+	}
+
+	/** How many times $service has parsed a document without libxml's depth limit. */
+	private function unlimitedParses(RedactionService $service): int {
+		$count = new \ReflectionProperty(RedactionService::class, 'unlimitedParses');
+		if (PHP_VERSION_ID < 80100) {
+			$count->setAccessible(true);
+		}
+		return $count->getValue($service);
 	}
 
 	/**
