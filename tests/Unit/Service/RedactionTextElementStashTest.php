@@ -223,6 +223,34 @@ class RedactionTextElementStashTest extends TestCase {
 		];
 	}
 
+	/**
+	 * @dataProvider integrationPointsAfterABreakoutTag
+	 */
+	public function testRedactsInsideIntegrationPointsAfterABreakoutTag(string $html): void {
+		// The breakout tag closes the foreign elements it is written in, which libxml keeps
+		// open, so the end tags after it close outer elements in the browser: there the style
+		// lands in svg / math, not in the integration point it is in for libxml.
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+		$this->assertStringNotContainsString('alice@example.com', $out);
+	}
+
+	/**
+	 * @return array<string, array{string}>
+	 */
+	public static function integrationPointsAfterABreakoutTag(): array {
+		$style = '<style><p>alice@example.com</p></style>';
+		return [
+			'desc' => ['<svg><g><desc><math><g><p></p></g></math>' . $style . '</desc></g></svg>'],
+			'annotation-xml' => ['<math><g><annotation-xml encoding="text/html"><svg><g><b></b></g></svg>' . $style . '</annotation-xml></g></math>'],
+			'mi' => ['<math><g><mi><svg><g><br></g></svg>' . $style . '</mi></g></math>'],
+			'foreignObject' => ['<svg><g><foreignObject><math><g><p></p></g></math>' . $style . '</foreignObject></g></svg>'],
+			'sibling font with size' => ['<math><font size="1"></font><svg><mi>' . $style . '</mi></svg></math>'],
+			// The "<p>" in a foreign script body is a breakout tag for the browser as well.
+			'breakout tag inside a foreign script' => ['<svg><g><script><p>a</p></script><math><desc>' . $style . '</desc></math></g></svg>'],
+		];
+	}
+
 	public function testKeepsForeignScriptWithoutMarkupAsWritten(): void {
 		// Without a "<" nothing in the body can become a shown element, so it is left alone
 		// like any other script body.

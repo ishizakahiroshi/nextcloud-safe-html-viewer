@@ -256,6 +256,7 @@ class RedactionService {
 
 		// LIBXML_HTML_NOIMPLIED can leave multiple top-level siblings;
 		// walk all of them so content after <script>/<style> is still redacted.
+		$this->foreignContentBrokenOut = false;
 		foreach (iterator_to_array($dom->childNodes) as $child) {
 			$this->redactNode($child);
 		}
@@ -704,7 +705,21 @@ class RedactionService {
 		) ?? $value;
 	}
 
-	private function redactNode(\DOMNode $node): void {
+	/**
+	 * Whether the current pass has met a breakout tag written in foreign content (see
+	 * FOREIGN_BREAKOUT_TAGS), or a foreign <script>/<style> body holding markup, which the
+	 * browser reads as tags. The browser closes the svg / math elements that libxml keeps
+	 * open around a breakout tag, so from there on the end tags in the output close other
+	 * elements in the browser than in libxml, and the namespace worked out from libxml's tree
+	 * no longer holds for anything inside <svg> or <math>.
+	 */
+	private bool $foreignContentBrokenOut = false;
+
+	/**
+	 * @param string $parentNs namespace the browser gives $parent ('html', 'svg' or 'math')
+	 * @param bool $insideForeignRoot $node has an <svg> or <math> ancestor
+	 */
+	private function redactNode(\DOMNode $node, string $parentNs = 'html', ?\DOMElement $parent = null, bool $insideForeignRoot = false): void {
 		if ($node->nodeType === XML_TEXT_NODE) {
 			$original = $node->nodeValue ?? '';
 			$node->nodeValue = $this->redactText($original);
@@ -714,10 +729,16 @@ class RedactionService {
 		if ($node->nodeType === XML_ELEMENT_NODE) {
 			/** @var \DOMElement $node */
 			$tag = strtolower($node->tagName);
+			if (!self::followsHtmlRules($node, $parent, $parentNs) && self::isBreakoutTag($node)) {
+				$this->foreignContentBrokenOut = true;
+			}
+			$ns = self::foreignNamespaceOf($node, $parent, $parentNs);
 
 			// Do not mangle content of script/style to avoid breaking functional HTML previews
 			if (in_array($tag, ['script', 'style'], true)) {
-				$this->redactForeignRawText($node);
+				if ($ns !== 'html' || ($insideForeignRoot && $this->foreignContentBrokenOut)) {
+					$this->redactForeignRawText($node);
+				}
 				return;
 			}
 
@@ -734,8 +755,9 @@ class RedactionService {
 			}
 
 			// Recurse
+			$insideForeignRoot = $insideForeignRoot || $tag === 'svg' || $tag === 'math';
 			foreach (iterator_to_array($node->childNodes) as $child) {
-				$this->redactNode($child);
+				$this->redactNode($child, $ns, $node, $insideForeignRoot);
 			}
 		}
 	}
@@ -754,12 +776,12 @@ class RedactionService {
 	 * over the decoded body as well. When they find something only there, the body is
 	 * served as escaped text: nothing in it opens an element any more, so nothing in it is
 	 * shown, and what is left in the source is redacted.
+	 *
+	 * Called for a <script>/<style> the browser puts in the SVG or MathML namespace, and for
+	 * any inside <svg> or <math> once that cannot be told any more (see
+	 * $foreignContentBrokenOut).
 	 */
 	private function redactForeignRawText(\DOMElement $element): void {
-		if (!self::isForeignRawText($element)) {
-			return;
-		}
-
 		foreach (iterator_to_array($element->childNodes) as $child) {
 			if ($child->nodeType !== XML_TEXT_NODE && $child->nodeType !== XML_CDATA_SECTION_NODE) {
 				continue;
@@ -770,6 +792,9 @@ class RedactionService {
 			if (is_string($outsideCdata) && preg_match('#</?[A-Za-z]#', $outsideCdata) === 0) {
 				continue;
 			}
+			// The browser builds elements from this markup that libxml does not have, a
+			// breakout tag among them, so libxml's tree stops matching the browser's here too.
+			$this->foreignContentBrokenOut = true;
 			$redacted = $this->redactText($original);
 			$decoded = self::decodeCharacterReferences($redacted);
 			if ($decoded !== $redacted) {
@@ -789,47 +814,37 @@ class RedactionService {
 	private const MATHML_TEXT_INTEGRATION_POINTS = ['mi', 'mo', 'mn', 'ms', 'mtext'];
 
 	/**
-	 * Whether a <script>/<style> element is foreign content, i.e. the browser puts it in the
-	 * SVG or MathML namespace rather than the HTML one.
+	 * Namespace ('html', 'svg' or 'math') the HTML parser gives $element when its parent is
+	 * $parent in $parentNs (null and 'html' at the top). redactNode() works it out from the
+	 * top down.
 	 *
-	 * The namespace of each ancestor is worked out from the top down the way the HTML parser
-	 * assigns it: a start tag takes the namespace of its parent, unless the parent is HTML or
-	 * an integration point, where <svg> and <math> open their own namespace and every other
-	 * tag is HTML. So an integration point counts only in its own namespace: <svg> written
+	 * A start tag takes the namespace of its parent, unless the parent is HTML or an
+	 * integration point, where <svg> and <math> open their own namespace and every other tag
+	 * is HTML. So an integration point counts only in its own namespace: <svg> written
 	 * straight inside <math> is a MathML element and its <desc> is not one. A breakout tag
 	 * such as <b> or <p> is HTML wherever it is written, so an <svg> below it is a new root.
 	 */
-	private static function isForeignRawText(\DOMElement $element): bool {
-		$chain = [];
-		for ($ancestor = $element->parentNode; $ancestor instanceof \DOMElement; $ancestor = $ancestor->parentNode) {
-			$chain[] = $ancestor;
+	private static function foreignNamespaceOf(\DOMElement $element, ?\DOMElement $parent, string $parentNs): string {
+		if (!self::followsHtmlRules($element, $parent, $parentNs)) {
+			return self::isBreakoutTag($element) ? 'html' : $parentNs;
 		}
-		$parentNs = 'html';
-		$parent = null;
-		foreach (array_reverse($chain) as $ancestor) {
-			$parentNs = self::foreignNamespaceOf($ancestor, $parent, $parentNs);
-			$parent = $ancestor;
-		}
-		return self::foreignNamespaceOf($element, $parent, $parentNs) !== 'html';
+		$name = strtolower($element->tagName);
+		return $name === 'svg' || $name === 'math' ? $name : 'html';
 	}
 
 	/**
-	 * Namespace ('html', 'svg' or 'math') the HTML parser gives $element when its parent is
-	 * $parent in $parentNs (null and 'html' at the top).
+	 * Whether the browser reads the start tag of $element by the HTML rules: its parent is
+	 * HTML or an integration point of its own namespace.
 	 */
-	private static function foreignNamespaceOf(\DOMElement $element, ?\DOMElement $parent, string $parentNs): string {
+	private static function followsHtmlRules(\DOMElement $element, ?\DOMElement $parent, string $parentNs): bool {
 		$name = strtolower($element->tagName);
 		$parentName = $parent === null ? '' : strtolower($parent->tagName);
-		$htmlRules = $parentNs === 'html'
+		return $parentNs === 'html'
 			|| ($parentNs === 'svg' && in_array($parentName, self::SVG_HTML_INTEGRATION_POINTS, true))
 			|| ($parentNs === 'math' && in_array($parentName, self::MATHML_TEXT_INTEGRATION_POINTS, true)
 				&& $name !== 'mglyph' && $name !== 'malignmark')
 			|| ($parentNs === 'math' && $parentName === 'annotation-xml'
 				&& ($name === 'svg' || self::isHtmlAnnotationXml($parent)));
-		if (!$htmlRules) {
-			return self::isBreakoutTag($element) ? 'html' : $parentNs;
-		}
-		return $name === 'svg' || $name === 'math' ? $name : 'html';
 	}
 
 	/**
