@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The app now declares Nextcloud 33 to 35 instead of 28 to 35. The file action is registered with `@nextcloud/files` 4, which the Files app of Nextcloud 28 to 32 does not read, so "Safe HTML preview" never appeared there.
+
 ### Fixed
 
 - A file shared with "allow download" turned off is no longer served by the preview or raw route; both answer 403, as core's WebDAV does. Servers that allow viewing without download keep showing the preview. When a file is reachable through several mounts, the first one that may hand out the content is used instead of always the first one.

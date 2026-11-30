@@ -1,6 +1,8 @@
 # Compatibility checks
 
-The app declares Nextcloud 28 to 35. Nextcloud 33.0.10, 34.0.5 and 35.0.2 are checked with the manually dispatched `nextcloud-smoke.yml` workflow (it also runs on pushes to `ci/nc-compat-*` branches). Versions 28 to 32 are not part of that workflow.
+The app declares Nextcloud 33 to 35. Nextcloud 33.0.10, 34.0.5 and 35.0.2 are checked with the manually dispatched `nextcloud-smoke.yml` workflow (it also runs on pushes to `ci/nc-compat-*` branches).
+
+The floor is 33 because `js/main.js` registers its file action through `@nextcloud/files` 4, and only the Files app of Nextcloud 33 and later reads that registry. On 28 to 32 the "Safe HTML preview" action would not appear. Supporting those versions needs a registration they read, a smoke run on each, and a check that the action shows up in the Files app. `scripts/app-metadata.test.mjs` keeps `min-version`, the README and this page in step.
 
 ## What the smoke workflow checks
 

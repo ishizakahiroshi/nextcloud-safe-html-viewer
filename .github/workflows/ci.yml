@@ -90,3 +90,8 @@ jobs:
         # pinned download-artifact and which runs no Node, keeps Node in a job
         # that holds and hands on nothing, and every action pinned to a commit.
         run: node --test scripts/release-workflow.test.mjs
+
+      - name: Check the declared Nextcloud range
+        # min-version has to be a Nextcloud whose Files app reads the registry
+        # js/main.js registers with; README and docs/maintenance.md must agree.
+        run: node --test scripts/app-metadata.test.mjs
