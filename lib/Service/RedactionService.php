@@ -796,7 +796,8 @@ class RedactionService {
 	 * assigns it: a start tag takes the namespace of its parent, unless the parent is HTML or
 	 * an integration point, where <svg> and <math> open their own namespace and every other
 	 * tag is HTML. So an integration point counts only in its own namespace: <svg> written
-	 * straight inside <math> is a MathML element and its <desc> is not one.
+	 * straight inside <math> is a MathML element and its <desc> is not one. A breakout tag
+	 * such as <b> or <p> is HTML wherever it is written, so an <svg> below it is a new root.
 	 */
 	private static function isForeignRawText(\DOMElement $element): bool {
 		$chain = [];
@@ -826,9 +827,27 @@ class RedactionService {
 			|| ($parentNs === 'math' && $parentName === 'annotation-xml'
 				&& ($name === 'svg' || self::isHtmlAnnotationXml($parent)));
 		if (!$htmlRules) {
-			return $parentNs;
+			return self::isBreakoutTag($element) ? 'html' : $parentNs;
 		}
 		return $name === 'svg' || $name === 'math' ? $name : 'html';
+	}
+
+	/**
+	 * HTML start tags that end foreign content: the browser closes the svg / math elements
+	 * they are written in and reads them, and everything below them, as HTML.
+	 */
+	private const FOREIGN_BREAKOUT_TAGS = [
+		'b', 'big', 'blockquote', 'body', 'br', 'center', 'code', 'dd', 'div', 'dl', 'dt', 'em',
+		'embed', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'head', 'hr', 'i', 'img', 'li', 'listing',
+		'menu', 'meta', 'nobr', 'ol', 'p', 'pre', 'ruby', 's', 'small', 'span', 'strong', 'strike',
+		'sub', 'sup', 'table', 'tt', 'u', 'ul', 'var',
+	];
+
+	/** Whether $element, written in foreign content, ends it (see FOREIGN_BREAKOUT_TAGS). */
+	private static function isBreakoutTag(\DOMElement $element): bool {
+		$name = strtolower($element->tagName);
+		return in_array($name, self::FOREIGN_BREAKOUT_TAGS, true)
+			|| ($name === 'font' && ($element->hasAttribute('color') || $element->hasAttribute('face') || $element->hasAttribute('size')));
 	}
 
 	/**

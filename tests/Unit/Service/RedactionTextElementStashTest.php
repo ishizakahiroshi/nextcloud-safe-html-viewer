@@ -197,6 +197,32 @@ class RedactionTextElementStashTest extends TestCase {
 		$this->assertStringNotContainsString('alice@example.com', $out);
 	}
 
+	/**
+	 * @dataProvider integrationPointsBehindABreakoutTag
+	 */
+	public function testRedactsInsideIntegrationPointsBehindABreakoutTag(string $html): void {
+		// An HTML tag such as <b> or <p> ends the svg / math it is written in, so the <svg> or
+		// <math> after it opens a new root: its mi / desc / annotation-xml is not an
+		// integration point, and the <p> in the style is shown.
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+		$this->assertStringNotContainsString('alice@example.com', $out);
+	}
+
+	/**
+	 * @return array<string, array{string}>
+	 */
+	public static function integrationPointsBehindABreakoutTag(): array {
+		$style = '<style><p>alice@example.com</p></style>';
+		return [
+			'svg mi under b in math' => ['<math><b><svg><mi>' . $style . '</mi></svg></b></math>'],
+			'math desc under span in svg' => ['<svg><span><math><desc><script><p>alice@example.com</p></script></desc></math></span></svg>'],
+			'svg annotation-xml under p in math' => ['<math><p><svg><annotation-xml encoding="text/html">' . $style . '</annotation-xml></svg></p></math>'],
+			'math title under div in svg' => ['<svg><div><math><title>' . $style . '</title></math></div></svg>'],
+			'svg mi under font with size in math' => ['<math><font size="1"><svg><mi>' . $style . '</mi></svg></font></math>'],
+		];
+	}
+
 	public function testKeepsForeignScriptWithoutMarkupAsWritten(): void {
 		// Without a "<" nothing in the body can become a shown element, so it is left alone
 		// like any other script body.
