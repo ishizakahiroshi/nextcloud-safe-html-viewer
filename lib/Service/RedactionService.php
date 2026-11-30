@@ -257,8 +257,23 @@ class RedactionService {
 		// LIBXML_HTML_NOIMPLIED can leave multiple top-level siblings;
 		// walk all of them so content after <script>/<style> is still redacted.
 		$this->foreignContentBrokenOut = false;
-		foreach (iterator_to_array($dom->childNodes) as $child) {
-			$this->redactNode($child);
+		$this->afterPlaintext = false;
+		$this->afterFrameset = false;
+		$this->stashMarker = $rawTextMarker;
+		$this->stashBodies = $rawTexts;
+		$this->stashInlined = [];
+		try {
+			foreach (iterator_to_array($dom->childNodes) as $child) {
+				$this->redactNode($child);
+			}
+		} catch (\UnexpectedValueException $e) {
+			// A stashed body could not be put back where it has to be redacted.
+			return null;
+		} finally {
+			$inlined = $this->stashInlined;
+			$this->stashMarker = null;
+			$this->stashBodies = [];
+			$this->stashInlined = [];
 		}
 
 		// Save; note: may not perfectly roundtrip all HTML5 but sufficient for preview.
@@ -277,9 +292,14 @@ class RedactionService {
 		}
 
 		// Restored after the PI is gone, so a script that spells that PI out keeps it.
+		// A body redactNode() already put back into the document (see inlineStashedBodies())
+		// must not come back a second time, and every other one exactly once.
 		$restored = 0;
-		$out = $this->restoreRawTextBodies($out, (string)$rawTextMarker, $rawTexts, $restored);
-		return $restored === count($rawTexts) ? $out : null;
+		$out = $this->restoreRawTextBodies($out, (string)$rawTextMarker, array_diff_key($rawTexts, $inlined), $restored);
+		if ($restored + count($inlined) !== count($rawTexts) || str_contains($out, (string)$rawTextMarker)) {
+			return null;
+		}
+		return $out;
 	}
 
 	/**
@@ -707,8 +727,9 @@ class RedactionService {
 
 	/**
 	 * Whether the current pass has met a breakout tag written in foreign content (see
-	 * FOREIGN_BREAKOUT_TAGS), or a foreign <script>/<style> body holding markup, which the
-	 * browser reads as tags. The browser closes the svg / math elements that libxml keeps
+	 * FOREIGN_BREAKOUT_TAGS), a foreign <script>/<style> body holding markup, which the
+	 * browser reads as tags, or an HTML element read as text inside an integration point
+	 * (see redactNode()). The browser closes the svg / math elements that libxml keeps
 	 * open around a breakout tag, so from there on the end tags in the output close other
 	 * elements in the browser than in libxml, and the namespace worked out from libxml's tree
 	 * no longer holds for anything inside <svg> or <math>.
@@ -716,13 +737,62 @@ class RedactionService {
 	private bool $foreignContentBrokenOut = false;
 
 	/**
+	 * Whether the current pass has met a <plaintext> element. The browser reads everything
+	 * after its start tag as text, to the end of the document, so from there on comments,
+	 * script / style bodies and attributes are shown as well.
+	 */
+	private bool $afterPlaintext = false;
+
+	/**
+	 * Whether the current pass has met a <frameset> element. From there to the end of the
+	 * document the browser ignores <script> and <style> tags, so their bodies are markup.
+	 */
+	private bool $afterFrameset = false;
+
+	/**
+	 * The <script>/<style> bodies the current pass holds out of the document (see
+	 * stashRawTextBodies()), their placeholder prefix, and the ones redactNode() has put back
+	 * into the document because they sit where the browser may show them.
+	 *
+	 * @var list<string>
+	 */
+	private array $stashBodies = [];
+	private ?string $stashMarker = null;
+	/** @var array<int, true> */
+	private array $stashInlined = [];
+
+	/**
+	 * Elements whose content the browser reads as text, so that comments, script / style
+	 * bodies and attribute values libxml finds in there as markup are shown.
+	 */
+	private const SHOWN_AS_TEXT_ELEMENTS = ['textarea', 'title', 'xmp', 'iframe', 'noembed', 'noframes', 'noscript', 'plaintext'];
+
+	/**
 	 * @param string $parentNs namespace the browser gives $parent ('html', 'svg' or 'math')
 	 * @param bool $insideForeignRoot $node has an <svg> or <math> ancestor
+	 * @param bool $shownAsText $node sits inside an element the browser reads as text (see
+	 *   SHOWN_AS_TEXT_ELEMENTS)
+	 * @param bool $insideSelect $node has a <select> ancestor
 	 */
-	private function redactNode(\DOMNode $node, string $parentNs = 'html', ?\DOMElement $parent = null, bool $insideForeignRoot = false): void {
+	private function redactNode(\DOMNode $node, string $parentNs = 'html', ?\DOMElement $parent = null, bool $insideForeignRoot = false, bool $shownAsText = false, bool $insideSelect = false): void {
+		$shownAsText = $shownAsText || $this->afterPlaintext;
+
 		if ($node->nodeType === XML_TEXT_NODE) {
 			$original = $node->nodeValue ?? '';
 			$node->nodeValue = $this->redactText($original);
+			return;
+		}
+
+		// Comments and processing instructions are not shown, except where the browser
+		// reads them as text.
+		if ($node->nodeType === XML_COMMENT_NODE || $node->nodeType === XML_PI_NODE) {
+			if ($shownAsText) {
+				$original = $node->nodeValue ?? '';
+				$redacted = $this->redactShownText($original);
+				if ($redacted !== $original) {
+					$node->nodeValue = $redacted;
+				}
+			}
 			return;
 		}
 
@@ -734,12 +804,41 @@ class RedactionService {
 			}
 			$ns = self::foreignNamespaceOf($node, $parent, $parentNs);
 
+			if ($tag === 'plaintext') {
+				$this->afterPlaintext = true;
+			}
+			if ($tag === 'frameset') {
+				$this->afterFrameset = true;
+			}
+			// An HTML element read as text inside an integration point ends at the first end
+			// tag of its name, which libxml may read as the end of a nested element of that
+			// name. The end tags after it then close outer svg / math elements in the browser,
+			// so libxml's tree stops matching the browser's, as after a breakout tag.
+			if ($insideForeignRoot && $ns === 'html' && in_array($tag, self::SHOWN_AS_TEXT_ELEMENTS, true)) {
+				$this->foreignContentBrokenOut = true;
+			}
+
 			// Do not mangle content of script/style to avoid breaking functional HTML previews
 			if (in_array($tag, ['script', 'style'], true)) {
-				if ($ns !== 'html' || ($insideForeignRoot && $this->foreignContentBrokenOut)) {
-					$this->redactForeignRawText($node);
+				// In a select the browser ignores a <style> tag and keeps its body as text, and
+				// after a frameset it ignores both tags.
+				$asText = $shownAsText || ($insideSelect && $tag === 'style') || $this->afterFrameset;
+				$foreign = $ns !== 'html' || ($insideForeignRoot && $this->foreignContentBrokenOut);
+				if ($asText || $foreign) {
+					$this->redactRawTextBody($node, $foreign, $asText);
 				}
 				return;
+			}
+
+			// Where the browser shows the tag as text, every attribute value is shown.
+			if ($shownAsText) {
+				foreach (iterator_to_array($node->attributes) as $attribute) {
+					/** @var \DOMAttr $attribute */
+					$new = $this->redactText($attribute->value, true);
+					if ($new !== $attribute->value) {
+						$node->setAttribute($attribute->nodeName, $new);
+					}
+				}
 			}
 
 			// Redact common places where secrets leak in attributes
@@ -756,57 +855,104 @@ class RedactionService {
 
 			// Recurse
 			$insideForeignRoot = $insideForeignRoot || $tag === 'svg' || $tag === 'math';
+			$shownAsText = $shownAsText || in_array($tag, self::SHOWN_AS_TEXT_ELEMENTS, true);
+			$insideSelect = $insideSelect || $tag === 'select';
 			foreach (iterator_to_array($node->childNodes) as $child) {
-				$this->redactNode($child, $ns, $node, $insideForeignRoot);
+				$this->redactNode($child, $ns, $node, $insideForeignRoot, $shownAsText, $insideSelect);
 			}
 		}
 	}
 
 	/**
-	 * Redact the body of a <script>/<style> that sits inside <svg> or <math> when it holds
-	 * markup.
+	 * Redact the body of a <script>/<style> that the browser may not read as raw text.
 	 *
-	 * In foreign content the browser does not read such a body as raw text: a "<p>" in it is
-	 * an HTML element that breaks out of the <svg>/<math> and is shown. libxml keeps the same
-	 * bytes as the text of the element, so they would go out unredacted. A body that opens no
-	 * tag outside its CDATA sections cannot show anything and stays as written, like every
-	 * other script/style body.
+	 * $foreign: it sits inside <svg> or <math>, in the SVG or MathML namespace or where that
+	 * cannot be told any more (see $foreignContentBrokenOut). There the browser reads the
+	 * body as markup: a "<p>" in it is an HTML element that breaks out of the <svg>/<math>
+	 * and is shown, and the elements it opens can stay open after the svg / math has ended,
+	 * so that what follows lands in svg in the browser. libxml keeps the same bytes as the
+	 * text of the element. So a body that holds markup is served as escaped text: nothing in
+	 * it opens an element any more. Character references are decoded first, as the browser
+	 * does in that markup, and the rules run over the result, so what it shows is redacted.
+	 * A body that opens no tag outside its CDATA sections cannot show anything and stays as
+	 * written, like every other script/style body.
 	 *
-	 * The browser also decodes character references in that markup, so the rules are run
-	 * over the decoded body as well. When they find something only there, the body is
-	 * served as escaped text: nothing in it opens an element any more, so nothing in it is
-	 * shown, and what is left in the source is redacted.
+	 * $asText: it sits where the browser shows it as text (inside an element in
+	 * SHOWN_AS_TEXT_ELEMENTS, after <plaintext>, a <style> in a <select>, or after a
+	 * <frameset>), so the body is redacted like text (see redactShownText()).
 	 *
-	 * Called for a <script>/<style> the browser puts in the SVG or MathML namespace, and for
-	 * any inside <svg> or <math> once that cannot be told any more (see
-	 * $foreignContentBrokenOut).
+	 * A body held out of the document (stashed) is put back first, so that it is judged and
+	 * redacted like any other.
 	 */
-	private function redactForeignRawText(\DOMElement $element): void {
+	private function redactRawTextBody(\DOMElement $element, bool $foreign, bool $asText): void {
 		foreach (iterator_to_array($element->childNodes) as $child) {
 			if ($child->nodeType !== XML_TEXT_NODE && $child->nodeType !== XML_CDATA_SECTION_NODE) {
 				continue;
 			}
-			$original = $child->nodeValue ?? '';
-			// When either expression fails, the body is redacted rather than let through.
-			$outsideCdata = preg_replace('/<!\[CDATA\[.*?(?:\]\]>|$)/s', '', $original);
-			if (is_string($outsideCdata) && preg_match('#</?[A-Za-z]#', $outsideCdata) === 0) {
-				continue;
+			$original = $this->inlineStashedBodies($child->nodeValue ?? '');
+			$redacted = $original;
+			if ($foreign && self::holdsMarkup($original)) {
+				// The browser builds elements from this markup that libxml does not have, a
+				// breakout tag among them, so libxml's tree stops matching the browser's here too.
+				$this->foreignContentBrokenOut = true;
+				$decoded = self::decodeCharacterReferences($this->redactText($original));
+				$redacted = htmlspecialchars($this->redactText($decoded), ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+			} elseif ($asText) {
+				$redacted = $this->redactShownText($original);
 			}
-			// The browser builds elements from this markup that libxml does not have, a
-			// breakout tag among them, so libxml's tree stops matching the browser's here too.
-			$this->foreignContentBrokenOut = true;
-			$redacted = $this->redactText($original);
-			$decoded = self::decodeCharacterReferences($redacted);
-			if ($decoded !== $redacted) {
-				$redactedDecoded = $this->redactText($decoded);
-				if ($redactedDecoded !== $decoded) {
-					$redacted = htmlspecialchars($redactedDecoded, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
-				}
-			}
-			if ($redacted !== $original) {
+			if ($redacted !== ($child->nodeValue ?? '')) {
 				$child->nodeValue = $redacted;
 			}
 		}
+	}
+
+	/**
+	 * Whether a raw-text body opens a tag outside its CDATA sections. When the expression
+	 * fails, the body counts as holding markup, so that it is redacted rather than let through.
+	 */
+	private static function holdsMarkup(string $body): bool {
+		$outsideCdata = preg_replace('/<!\[CDATA\[.*?(?:\]\]>|$)/s', '', $body);
+		return !is_string($outsideCdata) || preg_match('#</?[A-Za-z]#', $outsideCdata) !== 0;
+	}
+
+	/**
+	 * Redact text that libxml keeps as raw text (a comment, a script / style body) but that
+	 * the browser shows. The browser may decode character references in it, so the rules run
+	 * over the decoded text as well; when they find something only there, the text is served
+	 * escaped, which shows the same where references are decoded and opens nothing anywhere.
+	 */
+	private function redactShownText(string $text): string {
+		$redacted = $this->redactText($text);
+		$decoded = self::decodeCharacterReferences($redacted);
+		if ($decoded !== $redacted) {
+			$redactedDecoded = $this->redactText($decoded);
+			if ($redactedDecoded !== $decoded) {
+				return htmlspecialchars($redactedDecoded, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+			}
+		}
+		return $redacted;
+	}
+
+	/**
+	 * Put the stashed bodies whose placeholders appear in $text back in, and note them so
+	 * that they are not restored a second time after serialization.
+	 */
+	private function inlineStashedBodies(string $text): string {
+		if ($this->stashMarker === null || !str_contains($text, $this->stashMarker)) {
+			return $text;
+		}
+		return self::scanned(preg_replace_callback(
+			'/' . $this->stashMarker . '(\d+)E/',
+			function (array $m): string {
+				$index = (int)$m[1];
+				if (!isset($this->stashBodies[$index]) || isset($this->stashInlined[$index])) {
+					return $m[0];
+				}
+				$this->stashInlined[$index] = true;
+				return $this->stashBodies[$index];
+			},
+			$text
+		));
 	}
 
 	/** Integration points of SVG and MathML: elements whose content is HTML again. */

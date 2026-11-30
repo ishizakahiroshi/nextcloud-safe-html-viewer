@@ -268,11 +268,113 @@ class RedactionTextElementStashTest extends TestCase {
 		$this->assertStringContainsString('content:"</td>"', $out);
 	}
 
+	/**
+	 * @dataProvider foreignRawTextWithMarkup
+	 */
+	public function testServesForeignStyleOrScriptHoldingMarkupAsText(string $html): void {
+		// The browser reads the tags in that body as elements, and the svg / g they open stay
+		// open after </math> or </svg>, so what follows lands in svg in the browser but not in
+		// libxml. As escaped text the body opens nothing.
+		$out = $this->service->redact($html);
+		$this->assertStringNotContainsString('<svg><g>', $out);
+		$this->assertStringContainsString('&lt;svg&gt;&lt;g&gt;', $out);
+	}
+
+	/**
+	 * @return array<string, array{string}>
+	 */
+	public static function foreignRawTextWithMarkup(): array {
+		return [
+			'math style' => ['<math><style><p><svg><g>x</style></math><style><p>alice@example.com</p></style>'],
+			'svg script' => ['<svg><script><b><svg><g>x</script></svg><style><p>alice@example.com</p></style>'],
+		];
+	}
+
+	/**
+	 * @dataProvider htmlTextElementsInsideIntegrationPoints
+	 */
+	public function testRedactsAfterAnHtmlTextElementInsideAnIntegrationPoint(string $html): void {
+		// There the element is HTML, and the browser ends its text at the first end tag of its
+		// name, which libxml reads as the end of a nested element. The end tags after it then
+		// close outer elements in the browser, so the style lands in svg / math.
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+		$this->assertStringNotContainsString('alice@example.com', $out);
+	}
+
+	/**
+	 * @return array<string, array{string}>
+	 */
+	public static function htmlTextElementsInsideIntegrationPoints(): array {
+		$style = '<style><p>alice@example.com</p></style>';
+		return [
+			'title in svg title' => ['<svg><title><title><title></title></title>' . $style . '</title></svg>'],
+			'xmp in mi' => ['<math><xmp><math><mi><xmp><xmp></xmp></xmp>' . $style . '</mi></math></xmp></math>'],
+			'title in mtext' => ['<svg><title><math><mtext><title><title></title></title></mtext></math>' . $style . '</title></svg>'],
+		];
+	}
+
+	public function testRedactsStashedStyleThatLandsInsideSvg(): void {
+		// libxml does not let </svg> close an open <div>, so the style after it ends up in the
+		// svg, where the browser reads its body as markup.
+		$out = $this->service->redact('<svg><title><div></svg></div></title><style><p>alice@example.com</p></style>');
+		$this->assertStringNotContainsString('alice@example.com', $out);
+	}
+
+	/**
+	 * @dataProvider markupInsideElementsShownAsText
+	 */
+	public function testRedactsMarkupInsideElementsShownAsText(string $html): void {
+		// libxml reads the content of these elements as markup, the browser as text, so a
+		// style body, a comment or an attribute in there is shown.
+		$out = $this->service->redact($html);
+		$this->assertStringNotContainsString('alice@example.com', $out);
+		$this->assertStringNotContainsString('alice&#64;example.com', $out);
+		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+	}
+
+	/**
+	 * @return array<string, array{string}>
+	 */
+	public static function markupInsideElementsShownAsText(): array {
+		return [
+			'style in textarea' => ['<textarea><style><p>alice@example.com</p></style></textarea>'],
+			'style in xmp' => ['<xmp><style><p>alice@example.com</p></style></xmp>'],
+			'style in noembed' => ['<noembed><style>alice@example.com</style></noembed>'],
+			'script in noframes' => ['<noframes><script>alice@example.com</script></noframes>'],
+			// In a select the browser ignores the <style> tag and keeps its body as text.
+			'style in select' => ['<select><style><p>alice@example.com</p></style></select>'],
+			'style in textarea in mi' => ['<math><mi><textarea><style><p>alice@example.com</p></style></textarea></mi></math>'],
+			'character reference in textarea style' => ['<textarea><style>alice&#64;example.com</style></textarea>'],
+			'comment in textarea' => ['<textarea><!-- alice@example.com --></textarea>'],
+			'comment in iframe' => ['<iframe><!--alice@example.com--></iframe>'],
+			'attribute in textarea' => ['<textarea><div data-x="alice@example.com"></div></textarea>'],
+			'processing instruction in title' => ['<title><?x alice@example.com?></title>'],
+			// Everything after <plaintext> is text to the end of the document.
+			'style after plaintext' => ['<plaintext></plaintext><style>alice@example.com</style>'],
+			'comment after plaintext' => ['<p><plaintext></p><!--alice@example.com-->'],
+			// After a frameset the browser ignores <script> and <style> tags.
+			'script after frameset' => ['<frameset><script><noframes><img alt="alice@example.com"></noframes></script></frameset>'],
+		];
+	}
+
+	public function testKeepsTextElementsWithoutMarkupAsBefore(): void {
+		$html = '<textarea>Notes: 1 &lt; 2</textarea><title>Report</title><select><option>A</option></select>'
+			. '<style>.a{color:red}</style>';
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString('<textarea>Notes: 1 &lt; 2</textarea>', $out);
+		$this->assertStringContainsString('<option>A</option>', $out);
+		$this->assertStringContainsString('<style>.a{color:red}</style>', $out);
+	}
+
 	public function testCdataInsideSvgIsSteppedOverWhole(): void {
 		// Read as a bogus comment, the CDATA would end at its first ">" and the "<svg>" in it
 		// would count as a nested element that never closes, so nothing after it was stashed.
 		$html = '<svg><![CDATA[ a > <svg> ]]></svg><script>var t="</i>";</script>';
 		$out = $this->service->redact($html);
-		$this->assertStringContainsString('var t="</i>";', $out);
+		// The body arrives whole. libxml itself reads that "<svg>" as an element and keeps the
+		// script inside the outer svg, where the browser reads "</i>" as an end tag, so there
+		// it is served escaped, which the browser decodes back to the same script.
+		$this->assertMatchesRegularExpression('#var t="(?:</i>|&lt;/i&gt;)";#', $out);
 	}
 }
