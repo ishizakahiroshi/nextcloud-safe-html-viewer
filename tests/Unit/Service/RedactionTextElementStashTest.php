@@ -185,6 +185,9 @@ class RedactionTextElementStashTest extends TestCase {
 			'desc of svg in math' => ['<math><svg><desc>', '</desc></svg></math>'],
 			'mi of math in svg' => ['<svg><math><mi>', '</mi></math></svg>'],
 			'annotation-xml of math in svg' => ['<svg><math><annotation-xml encoding="text/html">', '</annotation-xml></math></svg>'],
+			// The encoding is compared as written, ignoring only case.
+			'annotation-xml encoding with leading space' => ['<math><annotation-xml encoding=" text/html">', '</annotation-xml></math>'],
+			'annotation-xml encoding with trailing newline' => ["<math><annotation-xml encoding=\"text/html\n\">", '</annotation-xml></math>'],
 		];
 	}
 

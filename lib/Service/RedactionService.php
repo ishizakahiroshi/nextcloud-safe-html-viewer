@@ -828,9 +828,12 @@ class RedactionService {
 		return $name === 'svg' || $name === 'math' ? $name : 'html';
 	}
 
-	/** Whether a MathML annotation-xml is an HTML integration point. */
+	/**
+	 * Whether a MathML annotation-xml is an HTML integration point. The browser compares the
+	 * encoding as written, ignoring only ASCII case, so " text/html" is not one.
+	 */
 	private static function isHtmlAnnotationXml(\DOMElement $element): bool {
-		return in_array(strtolower(trim($element->getAttribute('encoding'))), ['text/html', 'application/xhtml+xml'], true);
+		return in_array(strtolower($element->getAttribute('encoding')), ['text/html', 'application/xhtml+xml'], true);
 	}
 
 	/**
