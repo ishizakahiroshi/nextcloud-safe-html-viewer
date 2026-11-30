@@ -75,6 +75,38 @@ class RedactionTextElementStashTest extends TestCase {
 		];
 	}
 
+	/**
+	 * @dataProvider foreignRawTextElements
+	 */
+	public function testRedactsMarkupInsideForeignStyleOrScript(string $foreign, string $tag): void {
+		// The browser reads the "<p>" in there as an HTML element that leaves the <svg> /
+		// <math> and is shown, while libxml keeps it as the text of the <style> / <script>.
+		$html = '<p>a</p><' . $foreign . '><' . $tag . '><p>alice@example.com</p></' . $tag . '></' . $foreign . '>';
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+		$this->assertStringNotContainsString('alice@example.com', $out);
+	}
+
+	/**
+	 * @return array<string, array{string, string}>
+	 */
+	public static function foreignRawTextElements(): array {
+		return [
+			'svg style' => ['svg', 'style'],
+			'math style' => ['math', 'style'],
+			'svg script' => ['svg', 'script'],
+		];
+	}
+
+	public function testKeepsForeignScriptWithoutMarkupAsWritten(): void {
+		// Without a "<" nothing in the body can become a shown element, so it is left alone
+		// like any other script body.
+		$html = '<svg><script>var phone = "090 1234 5678";</script><style>.a{fill:#123456}</style></svg>';
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString('var phone = "090 1234 5678";', $out);
+		$this->assertStringContainsString('.a{fill:#123456}', $out);
+	}
+
 	public function testStillStashesScriptsAfterInlineSvg(): void {
 		$html = '<html><body><svg viewBox="0 0 1 1"><svg><circle r="1"/></svg></svg><svg/>'
 			. '<script>var t="</i>";</script><style>.a{content:"</td>"}</style></body></html>';

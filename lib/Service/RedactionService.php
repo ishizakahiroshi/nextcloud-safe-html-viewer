@@ -678,6 +678,7 @@ class RedactionService {
 
 			// Do not mangle content of script/style to avoid breaking functional HTML previews
 			if (in_array($tag, ['script', 'style'], true)) {
+				$this->redactForeignRawText($node);
 				return;
 			}
 
@@ -696,6 +697,42 @@ class RedactionService {
 			// Recurse
 			foreach (iterator_to_array($node->childNodes) as $child) {
 				$this->redactNode($child);
+			}
+		}
+	}
+
+	/**
+	 * Redact the body of a <script>/<style> that sits inside <svg> or <math> when it holds
+	 * markup.
+	 *
+	 * In foreign content the browser does not read such a body as raw text: a "<p>" in it is
+	 * an HTML element that breaks out of the <svg>/<math> and is shown. libxml keeps the same
+	 * bytes as the text of the element, so they would go out unredacted. A body without any
+	 * "<" cannot open an element and stays as written, like every other script/style body.
+	 */
+	private function redactForeignRawText(\DOMElement $element): void {
+		$inForeign = false;
+		for ($ancestor = $element->parentNode; $ancestor instanceof \DOMElement; $ancestor = $ancestor->parentNode) {
+			if (in_array(strtolower($ancestor->tagName), ['svg', 'math'], true)) {
+				$inForeign = true;
+				break;
+			}
+		}
+		if (!$inForeign) {
+			return;
+		}
+
+		foreach (iterator_to_array($element->childNodes) as $child) {
+			if ($child->nodeType !== XML_TEXT_NODE && $child->nodeType !== XML_CDATA_SECTION_NODE) {
+				continue;
+			}
+			$original = $child->nodeValue ?? '';
+			if (!str_contains($original, '<')) {
+				continue;
+			}
+			$redacted = $this->redactText($original);
+			if ($redacted !== $original) {
+				$child->nodeValue = $redacted;
 			}
 		}
 	}

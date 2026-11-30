@@ -22,6 +22,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - UTF-16 files with a byte order mark are read instead of showing two stray characters and a `<`.
 - Shift_JIS, EUC-JP, ISO-2022-JP and Windows-1252 / ISO-8859-1 documents declared in a `<meta>` tag are converted to UTF-8 as a whole, so `<script>` and `<style>` bodies no longer come back in the original encoding next to UTF-8 markup. The `<meta>` declaration in the preview now says `utf-8`. A document declared as one of these but already valid UTF-8 is kept as UTF-8.
 - A `<script` or `<style` written inside `<xmp>`, `<iframe>`, `<noembed>`, `<noframes>` or `<noscript>`, or inside inline `<svg>` / `<math>`, no longer exempts the markup after it from redaction. Script and style bodies inside these elements and after `<plaintext>` are left to the parser again, so closing tags written inside them can be lost as before v0.1.4.
+- Markup written inside a `<script>` or `<style>` within inline `<svg>` / `<math>` is redacted. The browser shows HTML elements written there (`<p>…</p>`) outside the `<svg>`, but they used to pass as script or style text. A body there without any `<` is left as written.
 - Base64 `data:` URIs wrapped over several lines in an attribute (as `base64` and `openssl base64` print them) are no longer redacted line by line, which broke the embedded image. A following line counts as payload only if it is base64 through to its end; in text, a line break still ends the payload.
 
 ## [0.1.6] - 2026-11-23
