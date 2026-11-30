@@ -358,6 +358,34 @@ class RedactionTextElementStashTest extends TestCase {
 		];
 	}
 
+	/**
+	 * @dataProvider styleBodiesReadAsMarkup
+	 */
+	public function testServesStyleBodyReadAsMarkupAsText(string $html, string $tag): void {
+		// In a select the browser ignores the <style> tag, and after a frameset the <script>
+		// and <style> tags, and reads the body as markup. libxml keeps it as the text of the
+		// element, so a tag in it would open an element libxml does not have: a <textarea>
+		// shows everything after it as text, comments and attributes included. As escaped
+		// text the body opens nothing.
+		$out = $this->service->redact($html);
+		$this->assertStringNotContainsString('<' . $tag . '>', $out);
+		$this->assertStringContainsString('&lt;' . $tag . '&gt;', $out);
+	}
+
+	/**
+	 * @return array<string, array{string, string}>
+	 */
+	public static function styleBodiesReadAsMarkup(): array {
+		return [
+			'comment after select style' => ['<select><style><textarea></style><!--alice@example.com--></select>', 'textarea'],
+			'attribute after select style' => ['<select><style><textarea></style><p data-x="alice@example.com"></select>', 'textarea'],
+			'processing instruction after select style' => ['<select><style><textarea></style><?x alice@example.com?></select>', 'textarea'],
+			'script after select style' => ["<select><style><textarea></style><script>var m='alice@example.com'</script></select>", 'textarea'],
+			'comment after the select' => ['<p>a</p><select><style><textarea></style></select><!--alice@example.com-->', 'textarea'],
+			'style after frameset' => ['<frameset><style><noframes></style><!--alice@example.com--></frameset>', 'noframes'],
+		];
+	}
+
 	public function testKeepsTextElementsWithoutMarkupAsBefore(): void {
 		$html = '<textarea>Notes: 1 &lt; 2</textarea><title>Report</title><select><option>A</option></select>'
 			. '<style>.a{color:red}</style>';

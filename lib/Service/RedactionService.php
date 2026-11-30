@@ -822,10 +822,13 @@ class RedactionService {
 			if (in_array($tag, ['script', 'style'], true)) {
 				// In a select the browser ignores a <style> tag and keeps its body as text, and
 				// after a frameset it ignores both tags.
-				$asText = $shownAsText || ($insideSelect && $tag === 'style') || $this->afterFrameset;
+				// There the body is HTML markup for the browser, unless the element itself sits
+				// where everything is shown as text.
+				$readAsMarkup = !$shownAsText && (($insideSelect && $tag === 'style') || $this->afterFrameset);
+				$asText = $shownAsText || $readAsMarkup;
 				$foreign = $ns !== 'html' || ($insideForeignRoot && $this->foreignContentBrokenOut);
 				if ($asText || $foreign) {
-					$this->redactRawTextBody($node, $foreign, $asText);
+					$this->redactRawTextBody($node, $foreign, $asText, $readAsMarkup);
 				}
 				return;
 			}
@@ -881,20 +884,30 @@ class RedactionService {
 	 * SHOWN_AS_TEXT_ELEMENTS, after <plaintext>, a <style> in a <select>, or after a
 	 * <frameset>), so the body is redacted like text (see redactShownText()).
 	 *
+	 * $readAsMarkup: the browser ignores the tag and reads the body as HTML markup (a <style>
+	 * in a <select>, a <script>/<style> after a <frameset>). A "<textarea>" in it would show
+	 * everything after it as text, comments and attributes included, and a "<!--" would hide
+	 * markup up to a "-->" that libxml reads inside a later script body. So a body with a "<"
+	 * is served as escaped text, the same way as a foreign one; HTML has no CDATA sections, so
+	 * none is stepped over. The browser does not apply such a body as a script or a style.
+	 *
 	 * A body held out of the document (stashed) is put back first, so that it is judged and
 	 * redacted like any other.
 	 */
-	private function redactRawTextBody(\DOMElement $element, bool $foreign, bool $asText): void {
+	private function redactRawTextBody(\DOMElement $element, bool $foreign, bool $asText, bool $readAsMarkup = false): void {
 		foreach (iterator_to_array($element->childNodes) as $child) {
 			if ($child->nodeType !== XML_TEXT_NODE && $child->nodeType !== XML_CDATA_SECTION_NODE) {
 				continue;
 			}
 			$original = $this->inlineStashedBodies($child->nodeValue ?? '');
 			$redacted = $original;
-			if ($foreign && self::holdsMarkup($original)) {
-				// The browser builds elements from this markup that libxml does not have, a
-				// breakout tag among them, so libxml's tree stops matching the browser's here too.
-				$this->foreignContentBrokenOut = true;
+			$foreignMarkup = $foreign && self::holdsMarkup($original);
+			if ($foreignMarkup || ($readAsMarkup && str_contains($original, '<'))) {
+				if ($foreignMarkup) {
+					// The browser builds elements from this markup that libxml does not have, a
+					// breakout tag among them, so libxml's tree stops matching the browser's here too.
+					$this->foreignContentBrokenOut = true;
+				}
 				$decoded = self::decodeCharacterReferences($this->redactText($original));
 				$redacted = htmlspecialchars($this->redactText($decoded), ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
 			} elseif ($asText) {
