@@ -96,6 +96,10 @@ jobs:
         # js/main.js registers with; README and docs/maintenance.md must agree.
         run: node --test scripts/app-metadata.test.mjs
 
+      - name: Check when the file action is offered
+        # Not on public share pages (the preview route needs a login) and not for folders.
+        run: node --test scripts/file-action.test.mjs
+
       - name: Check what the release tarball contains
         # The release is `git archive` of the tag; .gitattributes export-ignore
         # keeps dev files out of it.
