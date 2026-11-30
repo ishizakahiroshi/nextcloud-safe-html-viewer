@@ -74,6 +74,29 @@ class RedactionDocumentInputTest extends TestCase {
 		$this->assertStringNotContainsString('alice@example.com', $out);
 	}
 
+	public function testDeepNestingFollowedByStrayEndTagsStaysFast(): void {
+		// Without a depth limit libxml looks through every open element for each end tag
+		// that closes none of them, so this took 10 s at this size and grew with its square.
+		$html = str_repeat('<b>', 80000) . str_repeat('</i>', 80000) . '<p>alice@example.com</p>';
+		$start = microtime(true);
+		$out = $this->service->redact($html);
+		$this->assertLessThan(1.0, microtime(true) - $start);
+		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+		$this->assertStringNotContainsString('alice@example.com', $out);
+	}
+
+	public function testDeepDocumentWithinTheBudgetIsStillParsed(): void {
+		// Kept as a document (the stashed script comes back as written), not handed to the
+		// text fallback, which would redact inside the script.
+		$html = '<html><body>' . str_repeat('<div>', 300) . 'DEEPMARK' . str_repeat('</div>', 300)
+			. '<script>var k = "aB3xY9qZ7wL2mN5pR8sT1uV4kJ6hG0fD";</script>'
+			. '<p>alice@example.com</p></body></html>';
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString('DEEPMARK', $out);
+		$this->assertStringContainsString('var k = "aB3xY9qZ7wL2mN5pR8sT1uV4kJ6hG0fD";', $out);
+		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+	}
+
 	/**
 	 * @dataProvider utf16Documents
 	 */

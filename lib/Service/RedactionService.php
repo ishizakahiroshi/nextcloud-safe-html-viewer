@@ -216,16 +216,33 @@ class RedactionService {
 		// A fatal error means libxml stopped and dropped the rest of the document, while
 		// loadHTML() still reports success. Two inputs do that on ordinary files: a void
 		// element at the top level under NOIMPLIED (an HTML5 document that omits <html>,
-		// a fragment with <hr>), and nesting deeper than 256 levels. Both parse in full
-		// without NOIMPLIED and with PARSEHUGE, so only such a document is parsed again
-		// that way (and gets <html>/<body> around it); every other one keeps its shape.
+		// a fragment with <hr>), and nesting deeper than 256 levels. The first parses in
+		// full without NOIMPLIED, so only such a document is parsed again that way (and
+		// gets <html>/<body> around it); every other one keeps its shape.
 		if ($loaded && self::parseStoppedEarly()) {
 			libxml_clear_errors();
 			$dom = new \DOMDocument();
-			$loaded = $dom->loadHTML('<?xml encoding="utf-8" ?>' . $parsable, LIBXML_HTML_NODEFDTD | LIBXML_PARSEHUGE);
-			// Still cut off, or deeper than the recursive walks below should go: serving a
-			// partial DOM is what this is here to prevent, so the caller falls back instead.
-			if ($loaded && (self::parseStoppedEarly() || self::deeperThan($dom, self::MAX_DOM_DEPTH))) {
+			$loaded = $dom->loadHTML('<?xml encoding="utf-8" ?>' . $parsable, LIBXML_HTML_NODEFDTD);
+
+			// The second needs PARSEHUGE, which lifts the depth limit, and with it the bound
+			// on what an end tag costs: libxml looks through every open element for each end
+			// tag, so a deep run of start tags followed by end tags that close none of them
+			// ("<b>" x n, "</i>" x n) takes time in n squared — 10 s for 560 KB. So it is only
+			// used where that product stays small (see HUGE_PARSE_BUDGET).
+			$tooCostly = false;
+			if ($loaded && self::parseStoppedEarly()) {
+				libxml_clear_errors();
+				$tooCostly = self::hugeParseCost($parsable) > self::HUGE_PARSE_BUDGET;
+				if (!$tooCostly) {
+					$dom = new \DOMDocument();
+					$loaded = $dom->loadHTML('<?xml encoding="utf-8" ?>' . $parsable, LIBXML_HTML_NODEFDTD | LIBXML_PARSEHUGE);
+				}
+			}
+
+			// Still cut off, too costly to parse in full, or deeper than the recursive walks
+			// below should go: serving a partial DOM is what this is here to prevent, so the
+			// caller falls back instead.
+			if ($loaded && ($tooCostly || self::parseStoppedEarly() || self::deeperThan($dom, self::MAX_DOM_DEPTH))) {
 				$unparsable = true;
 				$loaded = false;
 			}
@@ -269,6 +286,25 @@ class RedactionService {
 	 * would then take the PHP recursion of redactNode() and maskNonAscii() down with it.
 	 */
 	private const MAX_DOM_DEPTH = 4096;
+
+	/**
+	 * Largest hugeParseCost() a document may have to be parsed with PARSEHUGE: about half a
+	 * second of libxml time at worst on a current machine. A document over it that libxml
+	 * cannot parse within its default depth goes to the text fallback instead.
+	 */
+	private const HUGE_PARSE_BUDGET = 400_000_000;
+
+	/**
+	 * Upper bound on the open elements libxml walks through while parsing $html without a
+	 * depth limit: start tags (each can leave one more element open) times end tags (each
+	 * looks through all of them). Counted on the bytes, so no construct can hide a tag
+	 * from it.
+	 */
+	private static function hugeParseCost(string $html): int {
+		$endTags = substr_count($html, '</');
+		$startTags = substr_count($html, '<') - $endTags;
+		return $startTags * $endTags;
+	}
 
 	/** Whether the last parse ended in a fatal libxml error, i.e. stopped part-way. */
 	private static function parseStoppedEarly(): bool {
