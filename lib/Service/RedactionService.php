@@ -1191,7 +1191,8 @@ class RedactionService {
 			}
 			$insideForeignRoot = $insideForeignRoot || $tag === 'svg' || $tag === 'math';
 			$shownAsText = $shownAsText || in_array($tag, self::SHOWN_AS_TEXT_ELEMENTS, true);
-			$insideSelect = $insideSelect || $tag === 'select';
+			// A template holds content of its own, where a <style> is a style again.
+			$insideSelect = ($insideSelect || $tag === 'select') && $tag !== 'template';
 			foreach (iterator_to_array($node->childNodes) as $child) {
 				$this->redactNode($child, $ns, $node, $insideForeignRoot, $shownAsText, $insideSelect);
 			}

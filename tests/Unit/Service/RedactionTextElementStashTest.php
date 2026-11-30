@@ -421,6 +421,12 @@ class RedactionTextElementStashTest extends TestCase {
 		];
 	}
 
+	public function testKeepsStyleInTemplateInsideSelect(): void {
+		// A template in a select holds content of its own, where <style> is a style again.
+		$out = $this->service->redact("<select><template><style>a::after{content:'<'}</style></template></select>");
+		$this->assertStringContainsString("<style>a::after{content:'<'}</style>", $out);
+	}
+
 	public function testKeepsTextElementsWithoutMarkupAsBefore(): void {
 		$html = '<textarea>Notes: 1 &lt; 2</textarea><title>Report</title><select><option>A</option></select>'
 			. '<style>.a{color:red}</style>';
