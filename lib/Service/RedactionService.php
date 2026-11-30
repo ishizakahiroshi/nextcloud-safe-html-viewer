@@ -786,44 +786,51 @@ class RedactionService {
 	private const MATHML_TEXT_INTEGRATION_POINTS = ['mi', 'mo', 'mn', 'ms', 'mtext'];
 
 	/**
-	 * Whether a <script>/<style> element is foreign content: inside <svg> or <math>, and not
-	 * inside one of their integration points, where it is an HTML raw-text element again.
-	 * An integration point counts only under the root it belongs to ("mtext" means nothing
-	 * in SVG), and annotation-xml only with an HTML encoding.
+	 * Whether a <script>/<style> element is foreign content, i.e. the browser puts it in the
+	 * SVG or MathML namespace rather than the HTML one.
+	 *
+	 * The namespace of each ancestor is worked out from the top down the way the HTML parser
+	 * assigns it: a start tag takes the namespace of its parent, unless the parent is HTML or
+	 * an integration point, where <svg> and <math> open their own namespace and every other
+	 * tag is HTML. So an integration point counts only in its own namespace: <svg> written
+	 * straight inside <math> is a MathML element and its <desc> is not one.
 	 */
 	private static function isForeignRawText(\DOMElement $element): bool {
+		$chain = [];
 		for ($ancestor = $element->parentNode; $ancestor instanceof \DOMElement; $ancestor = $ancestor->parentNode) {
-			$name = strtolower($ancestor->tagName);
-			if ($name === 'svg' || $name === 'math') {
-				return true;
-			}
-			$root = null;
-			if (in_array($name, self::SVG_HTML_INTEGRATION_POINTS, true)) {
-				$root = 'svg';
-			} elseif (in_array($name, self::MATHML_TEXT_INTEGRATION_POINTS, true)
-				|| ($name === 'annotation-xml' && in_array(
-					strtolower(trim($ancestor->getAttribute('encoding'))),
-					['text/html', 'application/xhtml+xml'],
-					true
-				))) {
-				$root = 'math';
-			}
-			if ($root !== null && self::nearestForeignRoot($ancestor) === $root) {
-				return false;
-			}
+			$chain[] = $ancestor;
 		}
-		return false;
+		$parentNs = 'html';
+		$parent = null;
+		foreach (array_reverse($chain) as $ancestor) {
+			$parentNs = self::foreignNamespaceOf($ancestor, $parent, $parentNs);
+			$parent = $ancestor;
+		}
+		return self::foreignNamespaceOf($element, $parent, $parentNs) !== 'html';
 	}
 
-	/** Name of the closest <svg> or <math> above $node, or null. */
-	private static function nearestForeignRoot(\DOMNode $node): ?string {
-		for ($ancestor = $node->parentNode; $ancestor instanceof \DOMElement; $ancestor = $ancestor->parentNode) {
-			$name = strtolower($ancestor->tagName);
-			if ($name === 'svg' || $name === 'math') {
-				return $name;
-			}
+	/**
+	 * Namespace ('html', 'svg' or 'math') the HTML parser gives $element when its parent is
+	 * $parent in $parentNs (null and 'html' at the top).
+	 */
+	private static function foreignNamespaceOf(\DOMElement $element, ?\DOMElement $parent, string $parentNs): string {
+		$name = strtolower($element->tagName);
+		$parentName = $parent === null ? '' : strtolower($parent->tagName);
+		$htmlRules = $parentNs === 'html'
+			|| ($parentNs === 'svg' && in_array($parentName, self::SVG_HTML_INTEGRATION_POINTS, true))
+			|| ($parentNs === 'math' && in_array($parentName, self::MATHML_TEXT_INTEGRATION_POINTS, true)
+				&& $name !== 'mglyph' && $name !== 'malignmark')
+			|| ($parentNs === 'math' && $parentName === 'annotation-xml'
+				&& ($name === 'svg' || self::isHtmlAnnotationXml($parent)));
+		if (!$htmlRules) {
+			return $parentNs;
 		}
-		return null;
+		return $name === 'svg' || $name === 'math' ? $name : 'html';
+	}
+
+	/** Whether a MathML annotation-xml is an HTML integration point. */
+	private static function isHtmlAnnotationXml(\DOMElement $element): bool {
+		return in_array(strtolower(trim($element->getAttribute('encoding'))), ['text/html', 'application/xhtml+xml'], true);
 	}
 
 	/**

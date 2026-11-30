@@ -154,6 +154,10 @@ class RedactionTextElementStashTest extends TestCase {
 			'desc' => ['<svg><desc>', '</desc></svg>'],
 			'mtext' => ['<math><mtext>', '</mtext></math>'],
 			'annotation-xml' => ['<math><annotation-xml encoding="text/html">', '</annotation-xml></math>'],
+			'annotation-xml with upper-case encoding' => ['<math><annotation-xml encoding="Application/XHTML+XML">', '</annotation-xml></math>'],
+			// <svg> right below annotation-xml or a text integration point is SVG again.
+			'desc of svg in annotation-xml' => ['<math><annotation-xml><svg><desc>', '</desc></svg></annotation-xml></math>'],
+			'desc of svg in mi' => ['<math><mi><svg><desc>', '</desc></svg></mi></math>'],
 		];
 	}
 
@@ -176,7 +180,18 @@ class RedactionTextElementStashTest extends TestCase {
 			'mtext in svg' => ['<svg><mtext>', '</mtext></svg>'],
 			'foreignObject in math' => ['<math><foreignObject>', '</foreignObject></math>'],
 			'annotation-xml without encoding' => ['<math><annotation-xml>', '</annotation-xml></math>'],
+			// Written straight inside <math>, <svg> is a MathML element, and <math> inside
+			// <svg> an SVG one, so their children are not integration points either.
+			'desc of svg in math' => ['<math><svg><desc>', '</desc></svg></math>'],
+			'mi of math in svg' => ['<svg><math><mi>', '</mi></math></svg>'],
+			'annotation-xml of math in svg' => ['<svg><math><annotation-xml encoding="text/html">', '</annotation-xml></math></svg>'],
 		];
+	}
+
+	public function testRedactsScriptInsideDescOfSvgInMath(): void {
+		$out = $this->service->redact('<math><svg><desc><script><p>alice@example.com</p></script></desc></svg></math>');
+		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+		$this->assertStringNotContainsString('alice@example.com', $out);
 	}
 
 	public function testKeepsForeignScriptWithoutMarkupAsWritten(): void {
