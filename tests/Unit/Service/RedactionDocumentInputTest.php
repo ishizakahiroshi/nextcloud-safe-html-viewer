@@ -85,6 +85,17 @@ class RedactionDocumentInputTest extends TestCase {
 		$this->assertStringNotContainsString('alice@example.com', $out);
 	}
 
+	public function testDeepNestingFollowedByRepeatedBodyStartTagsStaysFast(): void {
+		// libxml also looks through every open element for each <body> start tag (to find a
+		// <body> already open), so this took 9 s at this size and grew with its square.
+		$html = str_repeat('<b>', 80000) . str_repeat('<body>', 80000) . '<p>alice@example.com</p>';
+		$start = microtime(true);
+		$out = $this->service->redact($html);
+		$this->assertLessThan(1.0, microtime(true) - $start);
+		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+		$this->assertStringNotContainsString('alice@example.com', $out);
+	}
+
 	public function testDeepDocumentWithinTheBudgetIsStillParsed(): void {
 		// Kept as a document (the stashed script comes back as written), not handed to the
 		// text fallback, which would redact inside the script.

@@ -226,8 +226,9 @@ class RedactionService {
 
 			// The second needs PARSEHUGE, which lifts the depth limit, and with it the bound
 			// on what an end tag costs: libxml looks through every open element for each end
-			// tag, so a deep run of start tags followed by end tags that close none of them
-			// ("<b>" x n, "</i>" x n) takes time in n squared — 10 s for 560 KB. So it is only
+			// tag (and each <body> start tag), so a deep run of start tags followed by end tags
+			// that close none of them ("<b>" x n, "</i>" x n) takes time in n squared — 10 s
+			// for 560 KB. So it is only
 			// used where that product stays small (see HUGE_PARSE_BUDGET).
 			$tooCostly = false;
 			if ($loaded && self::parseStoppedEarly()) {
@@ -296,14 +297,16 @@ class RedactionService {
 
 	/**
 	 * Upper bound on the open elements libxml walks through while parsing $html without a
-	 * depth limit: start tags (each can leave one more element open) times end tags (each
-	 * looks through all of them). Counted on the bytes, so no construct can hide a tag
-	 * from it.
+	 * depth limit: start tags (each can leave one more element open) times the tags that
+	 * look through all of them, which are end tags and <body> start tags (libxml checks
+	 * each for a <body> already open). Counted on the bytes, in any case, so no construct
+	 * can hide a tag from it.
 	 */
 	private static function hugeParseCost(string $html): int {
 		$endTags = substr_count($html, '</');
 		$startTags = substr_count($html, '<') - $endTags;
-		return $startTags * $endTags;
+		$bodyStartTags = substr_count(strtolower($html), '<body');
+		return $startTags * ($endTags + $bodyStartTags);
 	}
 
 	/** Whether the last parse ended in a fatal libxml error, i.e. stopped part-way. */
