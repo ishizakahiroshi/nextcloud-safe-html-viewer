@@ -743,18 +743,17 @@ class RedactionService {
 	 *
 	 * In foreign content the browser does not read such a body as raw text: a "<p>" in it is
 	 * an HTML element that breaks out of the <svg>/<math> and is shown. libxml keeps the same
-	 * bytes as the text of the element, so they would go out unredacted. A body without any
-	 * "<" cannot open an element and stays as written, like every other script/style body.
+	 * bytes as the text of the element, so they would go out unredacted. A body that opens no
+	 * tag outside its CDATA sections cannot show anything and stays as written, like every
+	 * other script/style body.
+	 *
+	 * The browser also decodes character references in that markup, so the rules are run
+	 * over the decoded body as well. When they find something only there, the body is
+	 * served as escaped text: nothing in it opens an element any more, so nothing in it is
+	 * shown, and what is left in the source is redacted.
 	 */
 	private function redactForeignRawText(\DOMElement $element): void {
-		$inForeign = false;
-		for ($ancestor = $element->parentNode; $ancestor instanceof \DOMElement; $ancestor = $ancestor->parentNode) {
-			if (in_array(strtolower($ancestor->tagName), ['svg', 'math'], true)) {
-				$inForeign = true;
-				break;
-			}
-		}
-		if (!$inForeign) {
+		if (!self::isForeignRawText($element)) {
 			return;
 		}
 
@@ -763,14 +762,96 @@ class RedactionService {
 				continue;
 			}
 			$original = $child->nodeValue ?? '';
-			if (!str_contains($original, '<')) {
+			// When either expression fails, the body is redacted rather than let through.
+			$outsideCdata = preg_replace('/<!\[CDATA\[.*?(?:\]\]>|$)/s', '', $original);
+			if (is_string($outsideCdata) && preg_match('#</?[A-Za-z]#', $outsideCdata) === 0) {
 				continue;
 			}
 			$redacted = $this->redactText($original);
+			$decoded = self::decodeCharacterReferences($redacted);
+			if ($decoded !== $redacted) {
+				$redactedDecoded = $this->redactText($decoded);
+				if ($redactedDecoded !== $decoded) {
+					$redacted = htmlspecialchars($redactedDecoded, ENT_NOQUOTES | ENT_SUBSTITUTE, 'UTF-8');
+				}
+			}
 			if ($redacted !== $original) {
 				$child->nodeValue = $redacted;
 			}
 		}
+	}
+
+	/** Integration points of SVG and MathML: elements whose content is HTML again. */
+	private const SVG_HTML_INTEGRATION_POINTS = ['foreignobject', 'desc', 'title'];
+	private const MATHML_TEXT_INTEGRATION_POINTS = ['mi', 'mo', 'mn', 'ms', 'mtext'];
+
+	/**
+	 * Whether a <script>/<style> element is foreign content: inside <svg> or <math>, and not
+	 * inside one of their integration points, where it is an HTML raw-text element again.
+	 * An integration point counts only under the root it belongs to ("mtext" means nothing
+	 * in SVG), and annotation-xml only with an HTML encoding.
+	 */
+	private static function isForeignRawText(\DOMElement $element): bool {
+		for ($ancestor = $element->parentNode; $ancestor instanceof \DOMElement; $ancestor = $ancestor->parentNode) {
+			$name = strtolower($ancestor->tagName);
+			if ($name === 'svg' || $name === 'math') {
+				return true;
+			}
+			$root = null;
+			if (in_array($name, self::SVG_HTML_INTEGRATION_POINTS, true)) {
+				$root = 'svg';
+			} elseif (in_array($name, self::MATHML_TEXT_INTEGRATION_POINTS, true)
+				|| ($name === 'annotation-xml' && in_array(
+					strtolower(trim($ancestor->getAttribute('encoding'))),
+					['text/html', 'application/xhtml+xml'],
+					true
+				))) {
+				$root = 'math';
+			}
+			if ($root !== null && self::nearestForeignRoot($ancestor) === $root) {
+				return false;
+			}
+		}
+		return false;
+	}
+
+	/** Name of the closest <svg> or <math> above $node, or null. */
+	private static function nearestForeignRoot(\DOMNode $node): ?string {
+		for ($ancestor = $node->parentNode; $ancestor instanceof \DOMElement; $ancestor = $ancestor->parentNode) {
+			$name = strtolower($ancestor->tagName);
+			if ($name === 'svg' || $name === 'math') {
+				return $name;
+			}
+		}
+		return null;
+	}
+
+	/**
+	 * Decode character references the way a browser does in markup, in one pass so that
+	 * "&amp;#64;" stays "&#64;". Numeric references count without their ";" too; one that
+	 * names no usable character becomes U+FFFD.
+	 */
+	private static function decodeCharacterReferences(string $text): string {
+		if (!str_contains($text, '&')) {
+			return $text;
+		}
+		return preg_replace_callback(
+			'/&(?:#([xX])([0-9A-Fa-f]+);?|#([0-9]+);?|[A-Za-z][A-Za-z0-9]*;)/',
+			static function (array $m): string {
+				if (($m[2] ?? '') === '' && ($m[3] ?? '') === '') {
+					return html_entity_decode($m[0], ENT_QUOTES | ENT_HTML5, 'UTF-8');
+				}
+				$isHex = ($m[2] ?? '') !== '';
+				$digits = ltrim($isHex ? $m[2] : $m[3], '0');
+				$code = strlen($digits) > 8 ? -1 : (int)($isHex ? hexdec($digits === '' ? '0' : $digits) : $digits);
+				if ($code <= 0 || $code > 0x10FFFF) {
+					return "\u{FFFD}";
+				}
+				$char = html_entity_decode('&#' . $code . ';', ENT_QUOTES | ENT_HTML5, 'UTF-8');
+				return str_starts_with($char, '&#') ? "\u{FFFD}" : $char;
+			},
+			$text
+		) ?? $text;
 	}
 
 	/**

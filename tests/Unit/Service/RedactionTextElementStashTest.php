@@ -98,6 +98,87 @@ class RedactionTextElementStashTest extends TestCase {
 		];
 	}
 
+	/**
+	 * @dataProvider foreignMarkupWithCharacterReferences
+	 */
+	public function testRedactsCharacterReferencesInForeignMarkup(string $html, string $secret, string $label): void {
+		// In foreign content the browser decodes character references in that markup, so
+		// "&#64;" is shown as "@" in the element that breaks out.
+		$out = $this->service->redact($html);
+		$this->assertStringNotContainsString($secret, $out);
+		$this->assertStringContainsString($label, $out);
+	}
+
+	/**
+	 * @return array<string, array{string, string, string}>
+	 */
+	public static function foreignMarkupWithCharacterReferences(): array {
+		return [
+			'decimal' => ['<p>a</p><svg><style><p>alice&#64;example.com</p></style></svg>', 'alice&#64;example.com', '[REDACTED-EMAIL]'],
+			'hex' => ['<svg><style><p>alice&#x40;example.com</p></style></svg>', 'alice&#x40;example.com', '[REDACTED-EMAIL]'],
+			'upper hex' => ['<svg><style><p>alice&#X40;example.com</p></style></svg>', 'alice&#X40;example.com', '[REDACTED-EMAIL]'],
+			'named' => ['<svg><style><p>alice&commat;example.com</p></style></svg>', 'alice&commat;example.com', '[REDACTED-EMAIL]'],
+			'no semicolon' => ['<svg><style><p>alice&#64example.com</p></style></svg>', 'alice&#64example.com', '[REDACTED-EMAIL]'],
+			'math style' => ['<math><style><p>alice&#64;example.com</p></style></math>', 'alice&#64;example.com', '[REDACTED-EMAIL]'],
+			'svg script' => ['<svg><script><p>alice@example&#46;com</p></script></svg>', 'alice@example&#46;com', '[REDACTED-EMAIL]'],
+			'phone' => ['<svg><style><p>090&#45;1234&#45;5678</p></style></svg>', '090&#45;1234&#45;5678', '[REDACTED-PHONE]'],
+			'credential' => ['<svg><style><p>password&#61;hunter2abc</p></style></svg>', 'hunter2abc', '[REDACTED]'],
+			'attribute' => ['<svg><style><img alt="alice&#64;example.com"></style></svg>', 'alice&#64;example.com', '[REDACTED-EMAIL]'],
+		];
+	}
+
+	public function testKeepsForeignScriptInCdataAsWritten(): void {
+		// A CDATA section is text in foreign content: the "<" in it opens nothing.
+		$script = '<![CDATA[ var t = "aB3xY9qZ7wL2mN5pR8sT1uV4kJ6hG0fD"; if (a<b) f(); ]]>';
+		$out = $this->service->redact('<svg><script>' . $script . '</script></svg>');
+		$this->assertStringContainsString($script, $out);
+	}
+
+	/**
+	 * @dataProvider htmlIntegrationPoints
+	 */
+	public function testKeepsHtmlStyleInsideAnIntegrationPointAsWritten(string $open, string $close): void {
+		// There <style> is an HTML element again: its body is raw text the browser does not
+		// show, like any other style body.
+		$css = '.x{content:"<b>"} /* 090-1234-5678 */';
+		$out = $this->service->redact($open . '<style>' . $css . '</style>' . $close);
+		$this->assertStringContainsString($css, $out);
+	}
+
+	/**
+	 * @return array<string, array{string, string}>
+	 */
+	public static function htmlIntegrationPoints(): array {
+		return [
+			'foreignObject' => ['<svg><foreignObject>', '</foreignObject></svg>'],
+			'desc' => ['<svg><desc>', '</desc></svg>'],
+			'mtext' => ['<math><mtext>', '</mtext></math>'],
+			'annotation-xml' => ['<math><annotation-xml encoding="text/html">', '</annotation-xml></math>'],
+		];
+	}
+
+	/**
+	 * @dataProvider foreignElementsNamedLikeIntegrationPoints
+	 */
+	public function testRedactsInsideElementsThatOnlyLookLikeIntegrationPoints(string $open, string $close): void {
+		// "mtext" means nothing in SVG, and annotation-xml without an HTML encoding stays
+		// MathML, so a <style> in them is still foreign and its "<p>" is shown.
+		$out = $this->service->redact($open . '<style><p>alice@example.com</p></style>' . $close);
+		$this->assertStringContainsString('[REDACTED-EMAIL]', $out);
+		$this->assertStringNotContainsString('alice@example.com', $out);
+	}
+
+	/**
+	 * @return array<string, array{string, string}>
+	 */
+	public static function foreignElementsNamedLikeIntegrationPoints(): array {
+		return [
+			'mtext in svg' => ['<svg><mtext>', '</mtext></svg>'],
+			'foreignObject in math' => ['<math><foreignObject>', '</foreignObject></math>'],
+			'annotation-xml without encoding' => ['<math><annotation-xml>', '</annotation-xml></math>'],
+		];
+	}
+
 	public function testKeepsForeignScriptWithoutMarkupAsWritten(): void {
 		// Without a "<" nothing in the body can become a shown element, so it is left alone
 		// like any other script body.
