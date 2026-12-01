@@ -25,14 +25,32 @@ This document is for people who cut releases of nextcloud-safe-html-viewer.
 
 4. Push: `git push && git push --tags`
 
-5. GitHub Actions (`.github/workflows/release.yml`) runs on the tag push. Approve
-   the `release` deployment in the run page ("Review deployments"); the job then
-   will:
-   - Build the tarball
-   - Create the GitHub Release and attach `safe_html_viewer-vX.Y.Z.tar.gz`
-   - If the App Store secrets are configured (see below), sign the tarball and
-     push the release to the Nextcloud App Store automatically. Without the
-     secrets that step is skipped and only the GitHub Release is produced.
+5. GitHub Actions (`.github/workflows/release.yml`) runs on the tag push in
+   three jobs:
+   - `build` (no secrets, read-only, no Node): checks that the tag commit is on
+     `main` and packs the tracked tree with `git archive`, so the shipped
+     `js/main.js` is exactly the committed one.
+   - `bundle` (no secrets, read-only): rebuilds `js/main.js` from the tag commit
+     and compares it byte for byte with the committed bundle. Nothing it
+     produces is used by the release; if it fails, nothing is published.
+   - `publish` (the `release` environment, starts after both): approve it in
+     the run page ("Review deployments"). It checks the tarball digest from
+     `build`, creates the GitHub Release with `safe_html_viewer-vX.Y.Z.tar.gz`
+     attached, and — if the App Store secrets are configured (see below) —
+     signs that same local tarball and registers the release with the Nextcloud
+     App Store. Without the secrets that step is skipped and only the GitHub
+     Release is produced.
+
+   Every action in the workflow is pinned to a commit SHA (Dependabot keeps the
+   pins current) and `scripts/release-workflow.test.mjs` checks the layout.
+
+6. If `publish` fails after the GitHub Release was created (for example a
+   temporary App Store error), use "Re-run failed jobs" on the same run within
+   a day (the tarball artifact is kept for one day). The re-run reuses the
+   existing release when its asset is byte-identical to the verified tarball,
+   attaches the tarball if the asset is missing, and stops if a different file
+   is attached. After a day, or if it stopped for a different file, delete the
+   asset (or the whole release) and use "Re-run all jobs".
 
 ## Nextcloud App Store
 
@@ -65,6 +83,11 @@ This document is for people who cut releases of nextcloud-safe-html-viewer.
    read them:
    - `APPSTORE_TOKEN` — the token from step 5
    - `APP_PRIVATE_KEY` — the full contents of `safe_html_viewer.key`
+
+   Keep no repository-level secret with either name: a repository secret is
+   readable by any workflow, without the environment's approval. Check with
+   `gh secret list` (should list neither) and `gh secret list --env release`
+   (should list both).
 
 ### Per release
 

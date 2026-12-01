@@ -10,3 +10,9 @@ if (!defined('PHPUNIT_RUN')) {
 }
 
 require_once __DIR__ . '/../vendor/autoload.php';
+
+// The controller tests need the OCP types it uses. Outside a Nextcloud checkout they
+// come from small stand-ins; inside one, the real classes win.
+if (!interface_exists(\OCP\Files\IRootFolder::class)) {
+	require_once __DIR__ . '/stubs/ocp.php';
+}

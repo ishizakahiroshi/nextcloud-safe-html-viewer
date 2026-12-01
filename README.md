@@ -20,12 +20,13 @@ Intended as a **"best-effort safe preview"** helper to lower the chance of accid
   - Phone-like numbers
   - IPv4 addresses
   - Private network URLs (`192.168.x.x`, `10.x`, `localhost`, etc.)
-  - Common secret patterns (`password=`, `token=`, `api_key=`, long base64-ish strings)
+  - Common secret patterns (`password=`, `token=`, `api_key=`, `Bearer` tokens, passwords in URLs, long base64-ish strings)
 - Clean separation: redaction happens in the viewer layer only
 
 ## Limitations (important)
 
 - Redaction is heuristic-based and best-effort. Sophisticated or obfuscated secrets can still leak.
+- If a rule cannot finish scanning a piece of text (a regex engine limit), that whole text is shown as `[REDACTED-UNSCANNABLE]` instead of unredacted.
 - JavaScript inside the viewed HTML runs inside the sandbox. Malicious HTML can still attempt other things (popups, etc.).
 - Not a replacement for proper secret management or access control.
 - Only HTML is supported in v0.x. Markdown, PDF, Office formats are out of scope for initial release.
@@ -36,7 +37,7 @@ See [SECURITY.md](./SECURITY.md) for reporting and more details.
 
 ### From GitHub Release (recommended for manual install)
 
-1. Go to Releases and download the `safe_html_viewer-vX.Y.Z.tar.gz` (or .tar.gz.sig if you verify signature).
+1. Go to Releases and download the `safe_html_viewer-vX.Y.Z.tar.gz`. It holds the files the app runs on (plus the bundle source, licences and notices); the build files, tests and docs are in this repository.
 2. Extract to your Nextcloud `apps/` directory as `safe_html_viewer/`.
 3. Run:
    ```sh
@@ -57,7 +58,7 @@ npm run build   # produces js/main.js
 Place the folder under `apps/safe_html_viewer` of your Nextcloud and enable the app.
 
 Requires:
-- Nextcloud 28 – 35
+- Nextcloud 33 – 35
 - PHP 8.0+
 
 ## Usage

@@ -36,7 +36,7 @@
 | レイヤ | 採用 |
 |------|------|
 | アプリ本体 | PHP（Nextcloud App API） |
-| 対応バージョン | Nextcloud 28+ / 33 動作前提 |
+| 対応バージョン | Nextcloud 33〜35（file action は `@nextcloud/files` v4 の登録先にしか載らず、28〜32 の Files アプリはそこを読まない） |
 | ルーティング | `appinfo/routes.php` + `lib/Controller/` |
 | redaction | `lib/Service/RedactionService.php`（表示時変換・原本不変） |
 | フロント | `@nextcloud/files` v4（file action は `{ nodes }` シグネチャ）+ webpack ビルド |

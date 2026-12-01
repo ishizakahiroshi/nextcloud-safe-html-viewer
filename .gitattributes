@@ -1,0 +1,25 @@
+# The release tarball is `git archive` of the tag commit (.github/workflows/release.yml),
+# so export-ignore decides what reaches every Nextcloud server. Only the runtime tree
+# (appinfo, lib, l10n, js/main.js), the bundle source (js/src) and the licence,
+# notices and user docs ship. scripts/release-tarball.test.mjs checks the result.
+# The full source, including the build files listed here, is in this repository.
+/.github export-ignore
+/.gitattributes export-ignore
+/.gitignore export-ignore
+/AGENTS.md export-ignore
+/CLAUDE.md export-ignore
+/composer.json export-ignore
+/docs export-ignore
+/doxguard.ci.json export-ignore
+/package.json export-ignore
+/package-lock.json export-ignore
+/phpunit.xml.dist export-ignore
+/portfolio export-ignore
+/portfolio.md export-ignore
+/screenshots export-ignore
+/scripts export-ignore
+/tests export-ignore
+/webpack.config.js export-ignore
+
+# generate-notices.mjs writes LF; keep the checked-out copy LF so --check compares like with like.
+/NOTICES.md text eol=lf
