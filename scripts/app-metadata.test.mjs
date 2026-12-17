@@ -52,3 +52,22 @@ test('docs/maintenance.md states the same Nextcloud range as info.xml', () => {
   assert.ok(stated, 'docs/maintenance.md does not say which range the app declares');
   assert.deepEqual([Number(stated[1]), Number(stated[2])], [minVersion, maxVersion]);
 });
+
+test('info.xml, composer.json, the README and the CI floor state the same minimum PHP', () => {
+  const declared = infoXml.match(/<php\s+min-version="(\d+\.\d+)"\s*\/>/);
+  assert.ok(declared, 'no <php min-version=".."/> in appinfo/info.xml');
+  const floor = declared[1];
+
+  const composer = JSON.parse(read('composer.json'));
+  assert.equal(composer.require?.php, `>=${floor}`, 'composer.json require.php');
+
+  const readme = read('README.md').match(/^- PHP (\d+\.\d+)\+/m);
+  assert.ok(readme, 'README.md has no "- PHP X.Y+" line under Requires');
+  assert.equal(readme[1], floor, 'README.md PHP floor');
+
+  // The lowest PHP the CI matrix runs has to be the declared floor, so the floor is tested.
+  const matrix = read('.github/workflows/ci.yml').match(/^\s*php:\s*\[([^\]]*)\]/m);
+  assert.ok(matrix, 'no php: [..] matrix in .github/workflows/ci.yml');
+  const versions = [...matrix[1].matchAll(/'(\d+\.\d+)'/g)].map((m) => m[1]);
+  assert.equal(versions[0], floor, 'first entry of the CI php matrix');
+});
