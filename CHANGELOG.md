@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Changed
 
 - The app now declares Nextcloud 33 to 35 instead of 28 to 35. The file action is registered with `@nextcloud/files` 4, which the Files app of Nextcloud 28 to 32 does not read, so "Safe HTML preview" never appeared there.
+- The app now declares PHP 8.2 or later (in `appinfo/info.xml` as well as `composer.json` and the README, which said 8.0). Nextcloud 33 and 34 do not run on older PHP and Nextcloud 35 needs 8.3, so no server that can run this app is cut off.
 
 ### Fixed
 

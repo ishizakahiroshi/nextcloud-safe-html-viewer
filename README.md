@@ -59,7 +59,7 @@ Place the folder under `apps/safe_html_viewer` of your Nextcloud and enable the 
 
 Requires:
 - Nextcloud 33 – 35
-- PHP 8.0+
+- PHP 8.2+ (Nextcloud 35 itself needs 8.3+)
 
 ## Usage
 

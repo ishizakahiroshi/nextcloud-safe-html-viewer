@@ -23,9 +23,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # 8.1 is the floor Nextcloud 28+ and PHPUnit 10 share; 8.3 is what the
+        # 8.2 is the lowest PHP that Nextcloud 33 and 34 run on (35 needs 8.3) and
+        # the floor appinfo/info.xml and composer.json declare; 8.3 is what the
         # servers run.
-        php: ['8.1', '8.3']
+        php: ['8.2', '8.3']
     steps:
       - uses: actions/checkout@v7
 
