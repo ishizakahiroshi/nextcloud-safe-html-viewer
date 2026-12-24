@@ -27,7 +27,7 @@ Intended as a **"best-effort safe preview"** helper to lower the chance of accid
 
 - Redaction is heuristic-based and best-effort. Sophisticated or obfuscated secrets can still leak.
 - If a rule cannot finish scanning a piece of text (a regex engine limit), that whole text is shown as `[REDACTED-UNSCANNABLE]` instead of unredacted.
-- Redaction covers visible text and the attributes `href`, `src`, `data-src`, `data-href`, `data-url`, `value`, `title`, `alt` and `placeholder`. The code inside `<script>` and `<style>`, HTML comments and other attributes (for example `aria-label`, or a page embedded with `<iframe srcdoc>`) are normally left as written, so a secret in there is not removed.
+- Redaction covers visible text and the attributes `href`, `src`, `data-src`, `data-href`, `data-url`, `value`, `title`, `alt`, `placeholder` and `label`. The code inside `<script>` and `<style>`, HTML comments and other attributes (for example `aria-label`, or a page embedded with `<iframe srcdoc>`) are normally left as written, so a secret in there is not removed.
 - JavaScript inside the viewed HTML runs inside the sandbox. Malicious HTML can still attempt other things (popups, etc.).
 - The sandbox does not block the network. Like any web page, the previewed HTML can load images, fonts and scripts from other servers and send what it contains to them. The notice above the preview says so.
 - Files larger than 5 MB and public share links have no preview.

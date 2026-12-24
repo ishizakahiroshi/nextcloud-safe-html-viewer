@@ -1171,7 +1171,7 @@ class RedactionService {
 			}
 
 			// Redact common places where secrets leak in attributes
-			$attrs = ['href', 'src', 'data-src', 'data-href', 'data-url', 'value', 'title', 'alt', 'placeholder'];
+			$attrs = ['href', 'src', 'data-src', 'data-href', 'data-url', 'value', 'title', 'alt', 'placeholder', 'label'];
 			foreach ($attrs as $attr) {
 				if ($node->hasAttribute($attr)) {
 					$val = $node->getAttribute($attr);
