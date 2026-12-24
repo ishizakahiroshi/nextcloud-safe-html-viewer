@@ -110,6 +110,36 @@ class ViewControllerTest extends TestCase {
 		$this->assertStringContainsString('Quarterly figures', $response->getData());
 	}
 
+	public function testRawIsSandboxedWithoutSameOrigin(): void {
+		$response = $this->controller([$this->htmlFile($this->plainStorage())])->raw(42);
+
+		$this->assertStringStartsWith(
+			'sandbox allow-scripts allow-popups;',
+			$response->getHeaders()['Content-Security-Policy']
+		);
+	}
+
+	public function testRawRefusesContentLargerThanTheRecordedSize(): void {
+		// getSize() is what the file cache recorded. On external storage the file can have
+		// grown since, and the size limit has to hold for what was really read.
+		$body = '<p>' . str_repeat('a', ViewController::MAX_PREVIEW_BYTES) . '</p>';
+		$file = $this->htmlFile($this->plainStorage(), $body, 100);
+		$response = $this->controller([$file])->raw(42);
+
+		$this->assertSame(413, $response->getStatus());
+		$this->assertStringContainsString('5 MB', $response->getData());
+	}
+
+	public function testRefusesAFileOverTheLimitAndNamesTheLimit(): void {
+		$file = $this->htmlFile($this->plainStorage(), self::BODY, ViewController::MAX_PREVIEW_BYTES + 1);
+
+		foreach (['raw', 'preview'] as $route) {
+			$response = $this->controller([$file])->$route(42);
+			$this->assertSame(413, $response->getStatus());
+			$this->assertStringContainsString('5 MB', $response->getData());
+		}
+	}
+
 	private function controller(array $nodes): ViewController {
 		$user = $this->createMock(IUser::class);
 		$user->method('getUID')->willReturn('reader');
@@ -138,14 +168,14 @@ class ViewControllerTest extends TestCase {
 		);
 	}
 
-	private function htmlFile(IStorage $storage): File {
+	private function htmlFile(IStorage $storage, string $body = self::BODY, ?int $size = null): File {
 		$file = $this->createMock(File::class);
 		$file->method('getStorage')->willReturn($storage);
 		$file->method('isReadable')->willReturn(true);
 		$file->method('getName')->willReturn('report.html');
 		$file->method('getMimeType')->willReturn('text/html');
-		$file->method('getSize')->willReturn(strlen(self::BODY));
-		$file->method('getContent')->willReturn(self::BODY);
+		$file->method('getSize')->willReturn($size ?? strlen($body));
+		$file->method('getContent')->willReturn($body);
 		return $file;
 	}
 
