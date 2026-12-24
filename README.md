@@ -30,7 +30,8 @@ Intended as a **"best-effort safe preview"** helper to lower the chance of accid
 - Redaction covers visible text and the attributes `href`, `src`, `data-src`, `data-href`, `data-url`, `value`, `title`, `alt` and `placeholder`. The code inside `<script>` and `<style>`, HTML comments and other attributes (for example `aria-label`, or a page embedded with `<iframe srcdoc>`) are normally left as written, so a secret in there is not removed.
 - JavaScript inside the viewed HTML runs inside the sandbox. Malicious HTML can still attempt other things (popups, etc.).
 - The sandbox does not block the network. Like any web page, the previewed HTML can load images, fonts and scripts from other servers and send what it contains to them.
-- Files larger than 5 MB, files shared with "allow download" turned off, and public share links have no preview.
+- Files larger than 5 MB and public share links have no preview.
+- A file shared with "allow download" turned off still has a preview by default, because Nextcloud lets such files be viewed. It has no preview only where the administrator has also turned off viewing without download.
 - Not a replacement for proper secret management or access control.
 - Only HTML is supported in v0.x. Markdown, PDF, Office formats are out of scope for initial release.
 
