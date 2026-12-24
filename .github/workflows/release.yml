@@ -53,6 +53,17 @@ jobs:
             exit 1
           fi
 
+      - name: Check the tag matches the app version
+        # Nextcloud and the App Store take the version from appinfo/info.xml, not
+        # from the tag, so a forgotten bump would publish the previous version again.
+        run: |
+          set -euo pipefail
+          declared="$(sed -n 's:.*<version>\([^<]*\)</version>.*:\1:p' appinfo/info.xml)"
+          if [ "v$declared" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but appinfo/info.xml says $declared."
+            exit 1
+          fi
+
       - name: Pack app tarball (tracked files only)
         id: pack
         run: |
