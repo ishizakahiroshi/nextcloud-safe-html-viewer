@@ -13,7 +13,7 @@ Intended as a **"best-effort safe preview"** helper to lower the chance of accid
 
 ## Features (MVP)
 
-- File action on HTML files (right-click → "Safe HTML preview")
+- File action on HTML files: click the file, or right-click → "Safe HTML preview"
 - Sandboxed rendering (scripts inside the previewed HTML can run, but the preview page cannot access your Nextcloud cookies or same-origin APIs)
 - Redaction rules (applied on the fly):
   - Email addresses
@@ -27,7 +27,10 @@ Intended as a **"best-effort safe preview"** helper to lower the chance of accid
 
 - Redaction is heuristic-based and best-effort. Sophisticated or obfuscated secrets can still leak.
 - If a rule cannot finish scanning a piece of text (a regex engine limit), that whole text is shown as `[REDACTED-UNSCANNABLE]` instead of unredacted.
+- Redaction covers visible text and the attributes `href`, `src`, `data-src`, `data-href`, `data-url`, `value`, `title`, `alt` and `placeholder`. The code inside `<script>` and `<style>`, HTML comments and other attributes (for example `aria-label`, or a page embedded with `<iframe srcdoc>`) are normally left as written, so a secret in there is not removed.
 - JavaScript inside the viewed HTML runs inside the sandbox. Malicious HTML can still attempt other things (popups, etc.).
+- The sandbox does not block the network. Like any web page, the previewed HTML can load images, fonts and scripts from other servers and send what it contains to them.
+- Files larger than 5 MB, files shared with "allow download" turned off, and public share links have no preview.
 - Not a replacement for proper secret management or access control.
 - Only HTML is supported in v0.x. Markdown, PDF, Office formats are out of scope for initial release.
 
@@ -35,7 +38,16 @@ See [SECURITY.md](./SECURITY.md) for reporting and more details.
 
 ## Installation
 
-### From GitHub Release (recommended for manual install)
+### From the Nextcloud App Store (recommended)
+
+As an administrator, open **Apps**, search for **Safe HTML Viewer** and choose **Download and enable**, or run:
+
+```sh
+cd /path/to/nextcloud
+php occ app:install safe_html_viewer
+```
+
+### From GitHub Release (manual install)
 
 1. Go to Releases and download the `safe_html_viewer-vX.Y.Z.tar.gz`. It holds the files the app runs on (plus the bundle source, licences and notices); the build files, tests and docs are in this repository.
 2. Extract to your Nextcloud `apps/` directory as `safe_html_viewer/`.
@@ -64,7 +76,7 @@ Requires:
 ## Usage
 
 1. Upload an `.html` file.
-2. In the Files app, right-click the file → **Safe HTML preview** (or click the file action).
+2. In the Files app, click the file, or right-click it → **Safe HTML preview**.
 3. A new tab opens and shows the notice outside a frame. The sandboxed and redacted file itself is inside the frame. Scripts inside the previewed HTML can run, but the preview page cannot access your Nextcloud cookies or same-origin APIs.
 
 Example before/after (fictional data):
@@ -72,13 +84,15 @@ Example before/after (fictional data):
 **Original snippet**
 ```html
 <p>Admin contact: admin@example.com</p>
-<p>API endpoint: https://192.168.x.x/api?token=eyJhbGciOi...</p>
+<p>Local admin: http://localhost:8080/admin?tab=users</p>
+<p>API endpoint: https://api.example.com/v1?token=example-token</p>
 ```
 
 **After redaction (what the viewer shows)**
 ```html
 <p>Admin contact: [REDACTED-EMAIL]</p>
-<p>API endpoint: [REDACTED-PRIVATE-URL]?token=[REDACTED]</p>
+<p>Local admin: [REDACTED-PRIVATE-URL]</p>
+<p>API endpoint: https://api.example.com/v1?token=[REDACTED]</p>
 ```
 
 ## Configuration
@@ -89,7 +103,7 @@ Redaction rules are fixed in `lib/Service/RedactionService.php`. Pull requests t
 
 ## Development
 
-See the internal plan and `CLAUDE.md` (not shipped in releases).
+See `CLAUDE.md` in the repository (not shipped in releases).
 
 Build the frontend:
 ```sh
