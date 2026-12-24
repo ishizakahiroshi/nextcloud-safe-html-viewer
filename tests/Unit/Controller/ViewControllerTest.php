@@ -66,6 +66,18 @@ class ViewControllerTest extends TestCase {
 		$this->assertSame(403, $response->getStatus());
 	}
 
+	public function testPreviewNoticeSaysThePageCanReachOtherServers(): void {
+		$notice = 'Scripts in this preview are running. They cannot access your Nextcloud session. The previewed page can communicate with other servers.';
+		$response = $this->controller([$this->htmlFile($this->plainStorage())])->preview(42);
+
+		$this->assertSame(200, $response->getStatus());
+		$this->assertStringContainsString('<p class="notice">' . $notice . '</p>', $response->getData());
+
+		// The text is the translation key, so a changed text without its entry falls back to English.
+		$ja = json_decode((string)file_get_contents(__DIR__ . '/../../../l10n/ja.json'), true);
+		$this->assertTrue(isset($ja['translations'][$notice]), 'Japanese translation of the notice');
+	}
+
 	public function testRawRefusesWhenTheShareDeniesContent(): void {
 		$share = $this->createMock(ShareWithContentCheck::class);
 		$share->method('canSeeContent')->willReturn(false);

@@ -1,7 +1,7 @@
 {
 	"translations": {
 		"Safe HTML preview": "HTML プレビュー",
-		"Scripts in this preview are running. They cannot access your Nextcloud session.": "このプレビューではスクリプトが動いています。Nextcloud のセッションには届きません。"
+		"Scripts in this preview are running. They cannot access your Nextcloud session. The previewed page can communicate with other servers.": "このプレビューではスクリプトが動いています。Nextcloud のセッションには届きません。表示中のページは、外のサーバーと通信できます。"
 	},
 	"pluralForm": "nplurals=1; plural=0;"
 }
