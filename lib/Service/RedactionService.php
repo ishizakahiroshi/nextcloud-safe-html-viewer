@@ -17,7 +17,10 @@ class RedactionService {
 	 * Redact the provided HTML string.
 	 */
 	public function redact(string $html): string {
-		$html = $this->toUtf8($html);
+		// libxml ends the document at a NUL byte and reports no error, so everything after one
+		// was missing from the preview. The browser skips NUL bytes in text; they go before
+		// anything reads the document. After the conversion, as UTF-16 is full of them.
+		$html = str_replace("\0", '', $this->toUtf8($html));
 
 		$trimmed = trim($html);
 		if ($trimmed === '') {

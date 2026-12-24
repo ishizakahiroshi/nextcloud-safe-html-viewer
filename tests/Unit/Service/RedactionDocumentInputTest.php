@@ -191,6 +191,18 @@ class RedactionDocumentInputTest extends TestCase {
 		];
 	}
 
+	public function testKeepsTheDocumentAfterANulByte(): void {
+		// libxml ends the document at a NUL byte without reporting an error, and the preview
+		// silently lacked everything after it. The browser skips NUL bytes in text.
+		$out = $this->service->redact(
+			"<html><body><p>first</p>\0<p>second</p><p>ali\0ce@example.com</p><script>var t=\"</b>\";</script></body></html>"
+		);
+		$this->assertStringContainsString('<p>first</p><p>second</p>', $out);
+		$this->assertStringContainsString('<p>[REDACTED-EMAIL]</p>', $out);
+		$this->assertStringContainsString('var t="</b>";', $out);
+		$this->assertStringNotContainsString("\0", $out);
+	}
+
 	/**
 	 * @dataProvider legacyEncodedDocuments
 	 */
