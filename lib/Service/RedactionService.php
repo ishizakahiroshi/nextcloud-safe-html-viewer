@@ -221,7 +221,8 @@ class RedactionService {
 		// element at the top level under NOIMPLIED (an HTML5 document that omits <html>,
 		// a fragment with <hr>), and nesting deeper than 256 levels. The first parses in
 		// full without NOIMPLIED, so only such a document is parsed again that way (and
-		// gets <html>/<body> around it); every other one keeps its shape.
+		// gets <html>/<body> around it); every other one keeps its shape, unless blanks
+		// between its top-level elements got lost (see withTopLevelBlanks()).
 		if ($loaded && self::parseStoppedEarly()) {
 			libxml_clear_errors();
 			$dom = new \DOMDocument();
@@ -255,6 +256,8 @@ class RedactionService {
 				$unparsable = true;
 				$loaded = false;
 			}
+		} elseif ($loaded) {
+			$dom = self::withTopLevelBlanks($dom, $parsable);
 		}
 		libxml_clear_errors();
 
@@ -312,6 +315,83 @@ class RedactionService {
 			return null;
 		}
 		return $out;
+	}
+
+	/**
+	 * $dom, or the same document parsed with <html>/<body> around it when $dom lost blanks
+	 * between its top-level elements.
+	 *
+	 * Under NOIMPLIED libxml has no parent to put such a blank in and drops it, so
+	 * "<b>a</b> <b>b</b>" came out as "ab". The second parse is the one redactRoundtrip()
+	 * already uses for a fragment with a top-level void element. libxml may read a document
+	 * differently that way (it drops a late <body> with its attributes, and opens the <body>
+	 * inside a <noframes>, which then takes in all that follows), so the second tree is only
+	 * taken when it is the first one plus the wrapper and blanks: redactNode() then judges
+	 * every node as it would have before. A <frameset> keeps the first tree too, as a <body>
+	 * in front of it would make the browser ignore it.
+	 */
+	private static function withTopLevelBlanks(\DOMDocument $dom, string $source): \DOMDocument {
+		if ($dom->childNodes->length < 2 || $dom->getElementsByTagName('frameset')->length > 0) {
+			return $dom;
+		}
+		libxml_clear_errors();
+		$wrapped = new \DOMDocument();
+		if (!$wrapped->loadHTML('<?xml encoding="utf-8" ?>' . $source, LIBXML_HTML_NODEFDTD) || self::parseStoppedEarly()) {
+			return $dom;
+		}
+		if (self::elementText($wrapped) === self::elementText($dom)) {
+			return $dom;
+		}
+		$outline = hash_init('sha256');
+		self::hashOutline($dom, $outline);
+		$wrappedOutline = hash_init('sha256');
+		self::hashOutline($wrapped, $wrappedOutline);
+		return hash_final($outline) === hash_final($wrappedOutline) ? $wrapped : $dom;
+	}
+
+	/** Text of the elements of $dom in document order, without the blanks around it all. */
+	private static function elementText(\DOMDocument $dom): string {
+		$text = '';
+		foreach ($dom->childNodes as $child) {
+			if ($child->nodeType === XML_ELEMENT_NODE || $child->nodeType === XML_TEXT_NODE) {
+				$text .= $child->textContent;
+			}
+		}
+		return trim($text, " \t\r\n");
+	}
+
+	/**
+	 * Feed everything below $node to $hash, except blanks and the elements libxml adds by
+	 * itself at the top: <html>, <head>, <body>, and the <p> it opens around bare text. Those
+	 * count when they carry attributes, as then the document wrote them. NUL bytes, which
+	 * redact() has removed from the document, keep markup and text apart.
+	 */
+	private static function hashOutline(\DOMNode $node, \HashContext $hash, bool $atTop = true): void {
+		for ($child = $node->firstChild; $child !== null; $child = $child->nextSibling) {
+			$type = $child->nodeType;
+			if ($type === XML_TEXT_NODE || $type === XML_CDATA_SECTION_NODE) {
+				hash_update($hash, str_replace([' ', "\t", "\r", "\n"], '', $child->nodeValue ?? ''));
+			} elseif ($type !== XML_ELEMENT_NODE) {
+				hash_update($hash, "\0" . $type . "\0" . ($child->nodeValue ?? '') . "\0");
+			} else {
+				/** @var \DOMElement $child */
+				$name = $child->nodeName;
+				$hasAttributes = $child->hasAttributes();
+				if ($atTop && !$hasAttributes && in_array($name, ['html', 'head', 'body', 'p'], true)) {
+					self::hashOutline($child, $hash);
+					continue;
+				}
+				hash_update($hash, "\0<" . $name);
+				if ($hasAttributes) {
+					foreach ($child->attributes as $attribute) {
+						hash_update($hash, "\0" . $attribute->nodeName . "\0" . $attribute->nodeValue);
+					}
+				}
+				hash_update($hash, "\0>");
+				self::hashOutline($child, $hash, false);
+				hash_update($hash, "\0/");
+			}
+		}
 	}
 
 	/**
