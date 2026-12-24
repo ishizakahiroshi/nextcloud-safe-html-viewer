@@ -13,6 +13,8 @@ namespace OCP {
 
 	interface IL10N {
 		public function t(string $text, $parameters = []): string;
+
+		public function getLanguageCode(): string;
 	}
 
 	interface IURLGenerator {

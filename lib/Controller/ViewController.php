@@ -115,7 +115,12 @@ class ViewController extends Controller {
 		// Success only proves the file is previewable. Do not read it into this page.
 		$iframeSrc = $this->urlGenerator->linkToRoute('safe_html_viewer.view.raw', ['fileId' => $fileId]);
 		$notice = $this->l10n->t('Scripts in this preview are running. They cannot access your Nextcloud session.');
-		$html = $this->previewChrome->html($iframeSrc, $notice);
+		$html = $this->previewChrome->html(
+			$iframeSrc,
+			$notice,
+			$this->l10n->t('Safe HTML preview'),
+			str_replace('_', '-', $this->l10n->getLanguageCode())
+		);
 
 		$response = new DataDisplayResponse($html, 200, [
 			'Content-Type' => 'text/html; charset=utf-8',

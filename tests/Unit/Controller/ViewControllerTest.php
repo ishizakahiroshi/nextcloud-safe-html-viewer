@@ -140,6 +140,15 @@ class ViewControllerTest extends TestCase {
 		}
 	}
 
+	public function testPreviewNamesThePageAndTheFrame(): void {
+		$response = $this->controller([$this->htmlFile($this->plainStorage())])->preview(42);
+
+		$this->assertSame(200, $response->getStatus());
+		$this->assertStringContainsString('<html lang="de-DE">', $response->getData());
+		$this->assertStringContainsString('<title>Safe HTML preview</title>', $response->getData());
+		$this->assertStringContainsString('title="Safe HTML preview"', $response->getData());
+	}
+
 	private function controller(array $nodes): ViewController {
 		$user = $this->createMock(IUser::class);
 		$user->method('getUID')->willReturn('reader');
@@ -153,6 +162,7 @@ class ViewControllerTest extends TestCase {
 
 		$l10n = $this->createMock(IL10N::class);
 		$l10n->method('t')->willReturnArgument(0);
+		$l10n->method('getLanguageCode')->willReturn('de_DE');
 		$urls = $this->createMock(IURLGenerator::class);
 		$urls->method('linkToRoute')->willReturn('/apps/safe_html_viewer/raw/42');
 
