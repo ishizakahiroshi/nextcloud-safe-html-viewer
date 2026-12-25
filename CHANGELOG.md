@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-26
+
 ### Changed
 
 - The app now declares Nextcloud 33 to 35 instead of 28 to 35. The file action is registered with `@nextcloud/files` 4, which the Files app of Nextcloud 28 to 32 does not read, so "Safe HTML preview" never appeared there.
@@ -180,6 +182,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Sandbox is intentionally restrictive.
 - Redaction is documented as best-effort (see README and SECURITY.md).
 
+[0.2.0]: https://github.com/ishizakahiroshi/nextcloud-safe-html-viewer/releases/tag/v0.2.0
 [0.1.6]: https://github.com/ishizakahiroshi/nextcloud-safe-html-viewer/releases/tag/v0.1.6
 [0.1.5]: https://github.com/ishizakahiroshi/nextcloud-safe-html-viewer/releases/tag/v0.1.5
 [0.1.4]: https://github.com/ishizakahiroshi/nextcloud-safe-html-viewer/releases/tag/v0.1.4
