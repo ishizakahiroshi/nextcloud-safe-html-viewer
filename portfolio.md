@@ -16,7 +16,7 @@ short:
   ja: "厳格な CSP サンドボックス下で HTML を安全にプレビューする Nextcloud アプリ。秘匿値のマスク付き。"
   en: "A Nextcloud app to safely preview HTML under a strict CSP sandbox, with best-effort secret redaction."
 tech: ["PHP", "Nextcloud", "CSP"]
-store: null
+store: "https://apps.nextcloud.com/apps/safe_html_viewer"
 live: null
 guide: null
 featured: false
