@@ -325,13 +325,14 @@ class RedactionService {
 	 * "<b>a</b> <b>b</b>" came out as "ab". The second parse is the one redactRoundtrip()
 	 * already uses for a fragment with a top-level void element. libxml may read a document
 	 * differently that way (it drops a late <body> with its attributes, and opens the <body>
-	 * inside a <noframes>, which then takes in all that follows), so the second tree is only
-	 * taken when it is the first one plus the wrapper and blanks: redactNode() then judges
-	 * every node as it would have before. A <frameset> keeps the first tree too, as a <body>
-	 * in front of it would make the browser ignore it.
+	 * inside a <noframes>, which then takes in all that follows; it joins the text on both
+	 * sides of a stray </p>, where "ID" in front of a phone number hides the number from the
+	 * rules), so the second tree is only taken when it is the first one plus the wrapper and
+	 * blanks: redactNode() then judges every node as it would have before. A <frameset> keeps
+	 * the first tree too, as a <body> in front of it would make the browser ignore it.
 	 */
 	private static function withTopLevelBlanks(\DOMDocument $dom, string $source): \DOMDocument {
-		if ($dom->childNodes->length < 2 || $dom->getElementsByTagName('frameset')->length > 0) {
+		if ($dom->childElementCount < 2 || $dom->getElementsByTagName('frameset')->length > 0) {
 			return $dom;
 		}
 		libxml_clear_errors();
@@ -361,16 +362,20 @@ class RedactionService {
 	}
 
 	/**
-	 * Feed everything below $node to $hash, except blanks and the elements libxml adds by
-	 * itself at the top: <html>, <head>, <body>, and the <p> it opens around bare text. Those
-	 * count when they carry attributes, as then the document wrote them. NUL bytes, which
-	 * redact() has removed from the document, keep markup and text apart.
+	 * Feed everything below $node to $hash, except blanks between and around the texts and the
+	 * elements libxml adds by itself at the top: <html>, <head>, <body>, and the <p> it opens
+	 * around bare text. Those count when they carry attributes, as then the document wrote
+	 * them. NUL bytes, which redact() has removed from the document, keep the nodes apart: the
+	 * rules run over each text by itself, so two texts are not the same as one.
 	 */
 	private static function hashOutline(\DOMNode $node, \HashContext $hash, bool $atTop = true): void {
 		for ($child = $node->firstChild; $child !== null; $child = $child->nextSibling) {
 			$type = $child->nodeType;
-			if ($type === XML_TEXT_NODE || $type === XML_CDATA_SECTION_NODE) {
-				hash_update($hash, str_replace([' ', "\t", "\r", "\n"], '', $child->nodeValue ?? ''));
+			if ($type === XML_TEXT_NODE) {
+				$text = trim($child->nodeValue ?? '', " \t\r\n");
+				if ($text !== '') {
+					hash_update($hash, "\0" . $type . "\0" . $text . "\0");
+				}
 			} elseif ($type !== XML_ELEMENT_NODE) {
 				hash_update($hash, "\0" . $type . "\0" . ($child->nodeValue ?? '') . "\0");
 			} else {

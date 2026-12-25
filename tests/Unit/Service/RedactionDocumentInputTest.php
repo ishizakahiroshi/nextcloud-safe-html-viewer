@@ -110,6 +110,18 @@ class RedactionDocumentInputTest extends TestCase {
 		$this->assertStringNotContainsString('alice@example.com', $out);
 	}
 
+	public function testBlanksDoNotJoinTextsThatAreRedactedApart(): void {
+		// With a <body> added, libxml joins the text on both sides of a stray </p>. The rules
+		// do not take digits glued to a word for a phone number or an address.
+		$out = $this->service->redact('<b>a</b> <i>b</i> ID</p>090-1234-5678');
+		$this->assertStringContainsString('[REDACTED-PHONE]', $out);
+		$this->assertStringNotContainsString('090-1234-5678', $out);
+
+		$out = $this->service->redact("<h1>T</h1>\n<p class=\"x\"><div>Desk</div>host</p>192.0.2.10\n<b>a</b>");
+		$this->assertStringContainsString('[REDACTED-IPV4]', $out);
+		$this->assertStringNotContainsString('192.0.2.10', $out);
+	}
+
 	public function testKeepsDocumentAfterDeepNesting(): void {
 		// libxml stops at 256 levels unless told otherwise, and everything after was lost.
 		$html = '<html><body>' . str_repeat('<span>', 300) . 'DEEPMARK' . str_repeat('</span>', 300)
