@@ -35,6 +35,22 @@ See [SECURITY.md](./SECURITY.md) for reporting and more details.
 
 ## Installation
 
+### From the Nextcloud App Store (recommended)
+
+1. Sign in to Nextcloud as an administrator and open **Apps**.
+2. Search for **Safe HTML Viewer** and click **Download and enable**.
+
+Or run this on the server, as the web server user:
+
+```sh
+cd /path/to/nextcloud
+php occ app:install safe_html_viewer
+```
+
+App Store page: https://apps.nextcloud.com/apps/safe_html_viewer
+
+The store also offers v0.1.6 to Nextcloud 28 – 32, but **Safe HTML preview** does not appear in the Files app there. Use Nextcloud 33 – 35.
+
 ### From GitHub Release (recommended for manual install)
 
 1. Go to Releases and download the `safe_html_viewer-vX.Y.Z.tar.gz`. It holds the files the app runs on (plus the bundle source, licences and notices); the build files, tests and docs are in this repository.
