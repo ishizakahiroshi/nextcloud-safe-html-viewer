@@ -50,8 +50,11 @@ This document is for people who cut releases of nextcloud-safe-html-viewer.
    a day (the tarball artifact is kept for one day). The re-run reuses the
    existing release when its asset is byte-identical to the verified tarball,
    attaches the tarball if the asset is missing, and stops if a different file
-   is attached. After a day, or if it stopped for a different file, delete the
-   asset (or the whole release) and use "Re-run all jobs".
+   is attached. After a day (also when `publish` was not approved in time), use
+   "Re-run all jobs": it packs the tarball again and goes on only if there is no
+   release yet or its asset is byte-identical. If it stops for a different file,
+   release the next version: immutable releases are enabled in this repository,
+   so a published asset can be neither deleted nor replaced.
 
 ## Nextcloud App Store
 

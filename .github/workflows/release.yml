@@ -168,7 +168,7 @@ jobs:
               echo "::notice::Release $GITHUB_REF_NAME already has this exact $tarball; reusing it."
               ;;
             *)
-              echo "::error::Release $GITHUB_REF_NAME already has a different $tarball ($asset_digest). Delete that asset and re-run all jobs."
+              echo "::error::Release $GITHUB_REF_NAME already has a different $tarball ($asset_digest). Published releases are immutable, so it cannot be replaced: release the next version instead."
               exit 1
               ;;
           esac
