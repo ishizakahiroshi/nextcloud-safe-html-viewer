@@ -16,7 +16,8 @@ This document is for people who cut releases of nextcloud-safe-html-viewer.
 
 1. Update version in:
    - `appinfo/info.xml`
-   - `package.json`
+   - `package.json` and `package-lock.json`
+     (`npm version X.Y.Z --no-git-tag-version` updates both)
    - `CHANGELOG.md` (add new section)
 
 2. Commit the version bump as `chore(release): vX.Y.Z`
@@ -28,7 +29,7 @@ This document is for people who cut releases of nextcloud-safe-html-viewer.
 5. GitHub Actions (`.github/workflows/release.yml`) runs on the tag push in
    three jobs:
    - `build` (no secrets, read-only, no Node): checks that the tag commit is on
-     `main` and packs the tracked tree with `git archive`, so the shipped
+     `main` and that the tag matches the version in `appinfo/info.xml`, and packs the tracked tree with `git archive`, so the shipped
      `js/main.js` is exactly the committed one.
    - `bundle` (no secrets, read-only): rebuilds `js/main.js` from the tag commit
      and compares it byte for byte with the committed bundle. Nothing it
@@ -94,9 +95,7 @@ This document is for people who cut releases of nextcloud-safe-html-viewer.
 With the secrets in place, pushing a `vX.Y.Z` tag publishes to the App Store
 automatically. Listing metadata (App ID `safe_html_viewer`, license
 AGPL-3.0-or-later, summary/description, screenshot URL) comes from
-`appinfo/info.xml`. Add screenshots under `screenshots/` and re-enable the
-`<screenshot>` element in `appinfo/info.xml` before the first App Store
-submission.
+`appinfo/info.xml`. The screenshots it links to are in `screenshots/`.
 
 If you prefer a manual submission, build the tarball, then go to
 https://apps.nextcloud.com/developer/apps and upload it there with the same

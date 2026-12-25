@@ -66,6 +66,18 @@ class ViewControllerTest extends TestCase {
 		$this->assertSame(403, $response->getStatus());
 	}
 
+	public function testPreviewNoticeSaysThePageCanReachOtherServers(): void {
+		$notice = 'Scripts in this preview are running. They cannot access your Nextcloud session. The previewed page can communicate with other servers.';
+		$response = $this->controller([$this->htmlFile($this->plainStorage())])->preview(42);
+
+		$this->assertSame(200, $response->getStatus());
+		$this->assertStringContainsString('<p class="notice">' . $notice . '</p>', $response->getData());
+
+		// The text is the translation key, so a changed text without its entry falls back to English.
+		$ja = json_decode((string)file_get_contents(__DIR__ . '/../../../l10n/ja.json'), true);
+		$this->assertTrue(isset($ja['translations'][$notice]), 'Japanese translation of the notice');
+	}
+
 	public function testRawRefusesWhenTheShareDeniesContent(): void {
 		$share = $this->createMock(ShareWithContentCheck::class);
 		$share->method('canSeeContent')->willReturn(false);
@@ -110,6 +122,45 @@ class ViewControllerTest extends TestCase {
 		$this->assertStringContainsString('Quarterly figures', $response->getData());
 	}
 
+	public function testRawIsSandboxedWithoutSameOrigin(): void {
+		$response = $this->controller([$this->htmlFile($this->plainStorage())])->raw(42);
+
+		$this->assertStringStartsWith(
+			'sandbox allow-scripts allow-popups;',
+			$response->getHeaders()['Content-Security-Policy']
+		);
+	}
+
+	public function testRawRefusesContentLargerThanTheRecordedSize(): void {
+		// getSize() is what the file cache recorded. On external storage the file can have
+		// grown since, and the size limit has to hold for what was really read.
+		$body = '<p>' . str_repeat('a', ViewController::MAX_PREVIEW_BYTES) . '</p>';
+		$file = $this->htmlFile($this->plainStorage(), $body, 100);
+		$response = $this->controller([$file])->raw(42);
+
+		$this->assertSame(413, $response->getStatus());
+		$this->assertStringContainsString('5 MB', $response->getData());
+	}
+
+	public function testRefusesAFileOverTheLimitAndNamesTheLimit(): void {
+		$file = $this->htmlFile($this->plainStorage(), self::BODY, ViewController::MAX_PREVIEW_BYTES + 1);
+
+		foreach (['raw', 'preview'] as $route) {
+			$response = $this->controller([$file])->$route(42);
+			$this->assertSame(413, $response->getStatus());
+			$this->assertStringContainsString('5 MB', $response->getData());
+		}
+	}
+
+	public function testPreviewNamesThePageAndTheFrame(): void {
+		$response = $this->controller([$this->htmlFile($this->plainStorage())])->preview(42);
+
+		$this->assertSame(200, $response->getStatus());
+		$this->assertStringContainsString('<html lang="de-DE">', $response->getData());
+		$this->assertStringContainsString('<title>Safe HTML preview</title>', $response->getData());
+		$this->assertStringContainsString('title="Safe HTML preview"', $response->getData());
+	}
+
 	private function controller(array $nodes): ViewController {
 		$user = $this->createMock(IUser::class);
 		$user->method('getUID')->willReturn('reader');
@@ -123,6 +174,7 @@ class ViewControllerTest extends TestCase {
 
 		$l10n = $this->createMock(IL10N::class);
 		$l10n->method('t')->willReturnArgument(0);
+		$l10n->method('getLanguageCode')->willReturn('de_DE');
 		$urls = $this->createMock(IURLGenerator::class);
 		$urls->method('linkToRoute')->willReturn('/apps/safe_html_viewer/raw/42');
 
@@ -138,14 +190,14 @@ class ViewControllerTest extends TestCase {
 		);
 	}
 
-	private function htmlFile(IStorage $storage): File {
+	private function htmlFile(IStorage $storage, string $body = self::BODY, ?int $size = null): File {
 		$file = $this->createMock(File::class);
 		$file->method('getStorage')->willReturn($storage);
 		$file->method('isReadable')->willReturn(true);
 		$file->method('getName')->willReturn('report.html');
 		$file->method('getMimeType')->willReturn('text/html');
-		$file->method('getSize')->willReturn(strlen(self::BODY));
-		$file->method('getContent')->willReturn(self::BODY);
+		$file->method('getSize')->willReturn($size ?? strlen($body));
+		$file->method('getContent')->willReturn($body);
 		return $file;
 	}
 

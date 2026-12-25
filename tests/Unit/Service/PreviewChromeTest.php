@@ -72,6 +72,15 @@ class PreviewChromeTest extends TestCase {
 		$this->assertDoesNotMatchRegularExpression('/<script\b/i', $html);
 	}
 
+	public function testEscapesTitleAndLanguage(): void {
+		$html = $this->chrome->html('/apps/safe_html_viewer/raw/1', 'A notice', 'T "</title><script>', 'en"><script>');
+
+		$this->assertStringContainsString('<title>T &quot;&lt;/title&gt;&lt;script&gt;</title>', $html);
+		$this->assertStringContainsString('title="T &quot;&lt;/title&gt;&lt;script&gt;"', $html);
+		$this->assertStringContainsString('<html lang="en&quot;&gt;&lt;script&gt;">', $html);
+		$this->assertDoesNotMatchRegularExpression('/<script\b/i', $html);
+	}
+
 	public function testDoesNotEchoOrReturnASampleFileBody(): void {
 		$sampleBody = '<p>SAMPLE-FILE-BODY-9c2e secret paragraph</p>';
 		ob_start();

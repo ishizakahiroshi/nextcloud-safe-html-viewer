@@ -44,10 +44,82 @@ class RedactionDocumentInputTest extends TestCase {
 	}
 
 	public function testDocumentsWithoutAFatalParseErrorKeepTheirShape(): void {
-		// Only a parse that stopped early is redone; everything else is served as before,
+		// Only a parse that stopped early or lost blanks is redone; everything else is served as before,
 		// without <html>/<body> added around a fragment.
 		$out = $this->service->redact('<p>one</p><div>two</div>');
 		$this->assertSame('<p>one</p><div>two</div>', trim($out));
+	}
+
+	/** @return array<string, array{string, string}> */
+	public static function fragmentsWithBlanks(): array {
+		return [
+			'inline elements' => ['<b>a</b> <b>b</b>', '<b>a</b> <b>b</b>'],
+			'links on lines of their own' => ["<a href=\"#1\">A</a>\n<a href=\"#2\">B</a>\n", "<a href=\"#1\">A</a>\n<a href=\"#2\">B</a>"],
+			'after a doctype and a title' => ["<!DOCTYPE html>\n<title>T</title>\n<b>a</b> <b>b</b>", '<b>a</b> <b>b</b>'],
+			'around a comment' => ['<b>a</b> <!-- c --><b>b</b>', '<b>a</b> <!-- c --><b>b</b>'],
+			'around a script' => ['<b>a</b> <script>var t="</i>";</script> <b>b</b>', '<b>a</b> <script>var t="</i>";</script> <b>b</b>'],
+			'non-ASCII text' => ["<b>営業</b>\r\n<i>部</i>", '<b>営業</b>'],
+		];
+	}
+
+	/** @dataProvider fragmentsWithBlanks */
+	#[\PHPUnit\Framework\Attributes\DataProvider('fragmentsWithBlanks')]
+	public function testKeepsBlanksBetweenTopLevelElements(string $html, string $expected): void {
+		// libxml has no parent to put a blank in at the top level and dropped it, so words
+		// and links written next to each other ran together.
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString($expected, $out);
+		$this->assertDoesNotMatchRegularExpression('#</(?:b|a)><(?:b|a|i)\b#', $out);
+	}
+
+	public function testFragmentsKeptForTheirBlanksAreStillRedacted(): void {
+		$html = '<b>alice@example.com</b> <a href="https://example.com/?from=192.0.2.10" title="bob@example.com">x</a> '
+			. '<textarea><script>carol@example.com</script></textarea> '
+			. '<svg><style><p>dave@example.com</p></style></svg> '
+			. '<select><option label="erin@example.com">x</option></select> '
+			. '<i>090-1234-5678</i> <plaintext> <script>frank@example.com</script>';
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString('<b>[REDACTED-EMAIL]</b> <a ', $out);
+		$this->assertStringContainsString('<i>[REDACTED-PHONE]</i> <plaintext>', $out);
+		$this->assertStringNotContainsString('@example.com', $out);
+		$this->assertStringNotContainsString('192.0.2.10', $out);
+	}
+
+	public function testBlanksDoNotChangeADocumentThatHasItsOwnBodyOrFrameset(): void {
+		// Parsing these again would drop the attributes of a <body> that comes late, or put
+		// a <body> in front of a <frameset>, which then no longer shows its frames.
+		$out = $this->service->redact('<b>a</b> <b>b</b> <body class="dark"> <p>c</p></body>');
+		$this->assertStringContainsString('<body class="dark">', $out);
+
+		$out = $this->service->redact('<b></b> <i></i> <frameset cols="*,*"><frame src="a.html"></frameset>');
+		$this->assertStringContainsString('<frameset cols="*,*">', $out);
+		$this->assertStringNotContainsString('<body', $out);
+	}
+
+	public function testBlanksDoNotChangeADocumentTheSecondParseReadsDifferently(): void {
+		// With a <body> added, libxml opens it inside the <noframes> and everything after
+		// lands in there, where the browser shows it as text.
+		$out = $this->service->redact('<noframes><i>n</i></noframes> <b>a</b> <script>var m = "bob@example.com";</script>');
+		$this->assertStringContainsString('<i>n</i></noframes><b>a</b>', $out);
+
+		// It also drops a <head> written further down, which ends the <math> in the browser:
+		// the script body after it is then shown.
+		$html = '<i>a</i> <math><head title="t"><script>alice@example.com<p></p></script></head></math>';
+		$out = $this->service->redact($html);
+		$this->assertStringContainsString('<head title="t">', $out);
+		$this->assertStringNotContainsString('alice@example.com', $out);
+	}
+
+	public function testBlanksDoNotJoinTextsThatAreRedactedApart(): void {
+		// With a <body> added, libxml joins the text on both sides of a stray </p>. The rules
+		// do not take digits glued to a word for a phone number or an address.
+		$out = $this->service->redact('<b>a</b> <i>b</i> ID</p>090-1234-5678');
+		$this->assertStringContainsString('[REDACTED-PHONE]', $out);
+		$this->assertStringNotContainsString('090-1234-5678', $out);
+
+		$out = $this->service->redact("<h1>T</h1>\n<p class=\"x\"><div>Desk</div>host</p>192.0.2.10\n<b>a</b>");
+		$this->assertStringContainsString('[REDACTED-IPV4]', $out);
+		$this->assertStringNotContainsString('192.0.2.10', $out);
 	}
 
 	public function testKeepsDocumentAfterDeepNesting(): void {
@@ -189,6 +261,18 @@ class RedactionDocumentInputTest extends TestCase {
 			'little endian' => ["\xFF\xFE", 'UTF-16LE'],
 			'big endian' => ["\xFE\xFF", 'UTF-16BE'],
 		];
+	}
+
+	public function testKeepsTheDocumentAfterANulByte(): void {
+		// libxml ends the document at a NUL byte without reporting an error, and the preview
+		// silently lacked everything after it. The browser skips NUL bytes in text.
+		$out = $this->service->redact(
+			"<html><body><p>first</p>\0<p>second</p><p>ali\0ce@example.com</p><script>var t=\"</b>\";</script></body></html>"
+		);
+		$this->assertStringContainsString('<p>first</p><p>second</p>', $out);
+		$this->assertStringContainsString('<p>[REDACTED-EMAIL]</p>', $out);
+		$this->assertStringContainsString('var t="</b>";', $out);
+		$this->assertStringNotContainsString("\0", $out);
 	}
 
 	/**

@@ -74,6 +74,10 @@ class ViewController extends Controller {
 		} catch (\Throwable $e) {
 			return $this->errorResponse('Unable to read file', 500);
 		}
+		// getSize() is the recorded size; on external storage the file may have grown since.
+		if (strlen($content) > self::MAX_PREVIEW_BYTES) {
+			return $this->tooLargeResponse();
+		}
 
 		$redacted = $this->redactionService->redact($content);
 
@@ -110,8 +114,13 @@ class ViewController extends Controller {
 
 		// Success only proves the file is previewable. Do not read it into this page.
 		$iframeSrc = $this->urlGenerator->linkToRoute('safe_html_viewer.view.raw', ['fileId' => $fileId]);
-		$notice = $this->l10n->t('Scripts in this preview are running. They cannot access your Nextcloud session.');
-		$html = $this->previewChrome->html($iframeSrc, $notice);
+		$notice = $this->l10n->t('Scripts in this preview are running. They cannot access your Nextcloud session. The previewed page can communicate with other servers.');
+		$html = $this->previewChrome->html(
+			$iframeSrc,
+			$notice,
+			$this->l10n->t('Safe HTML preview'),
+			str_replace('_', '-', $this->l10n->getLanguageCode())
+		);
 
 		$response = new DataDisplayResponse($html, 200, [
 			'Content-Type' => 'text/html; charset=utf-8',
@@ -186,8 +195,11 @@ class ViewController extends Controller {
 		}
 
 		$size = $node->getSize();
-		if ($size < 0 || $size > self::MAX_PREVIEW_BYTES) {
-			return $this->errorResponse('File too large for preview', 413);
+		if ($size < 0) {
+			return $this->errorResponse('File size is unknown, so the file cannot be previewed', 413);
+		}
+		if ($size > self::MAX_PREVIEW_BYTES) {
+			return $this->tooLargeResponse();
 		}
 
 		return $node;
@@ -223,6 +235,11 @@ class ViewController extends Controller {
 		} catch (\Throwable $e) {
 			return false;
 		}
+	}
+
+	private function tooLargeResponse(): Response {
+		$limit = intdiv(self::MAX_PREVIEW_BYTES, 1024 * 1024);
+		return $this->errorResponse("File too large for preview (the limit is $limit MB)", 413);
 	}
 
 	private function errorResponse(string $message, int $status): Response {

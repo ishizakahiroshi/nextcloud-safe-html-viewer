@@ -53,6 +53,15 @@ test('docs/maintenance.md states the same Nextcloud range as info.xml', () => {
   assert.deepEqual([Number(stated[1]), Number(stated[2])], [minVersion, maxVersion]);
 });
 
+test('info.xml, package.json and package-lock.json state the same app version', () => {
+  const version = infoXml.match(/<version>([^<]+)<\/version>/)?.[1];
+  assert.ok(version, 'no <version> in appinfo/info.xml');
+  assert.equal(JSON.parse(read('package.json')).version, version, 'package.json version');
+  const lock = JSON.parse(read('package-lock.json'));
+  assert.equal(lock.version, version, 'package-lock.json version');
+  assert.equal(lock.packages[''].version, version, 'package-lock.json root package version');
+});
+
 test('info.xml, composer.json, the README and the CI floor state the same minimum PHP', () => {
   const declared = infoXml.match(/<php\s+min-version="(\d+\.\d+)"\s*\/>/);
   assert.ok(declared, 'no <php min-version=".."/> in appinfo/info.xml');

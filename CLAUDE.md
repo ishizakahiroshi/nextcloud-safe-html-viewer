@@ -15,7 +15,7 @@
 
 **ライセンス**: AGPL-3.0-or-later（OSS core）。商用化する場合も App Store 内課金ではなく外部導線で扱う。
 
-**現状**: 公開済み。Nextcloud App Store で `safe_html_viewer` として配布中（v0.1.2、https://apps.nextcloud.com/apps/safe_html_viewer ）。リリースはタグ駆動（`.github/workflows/release.yml`）。経緯・内部メモは `docs/local/` を参照。
+**現状**: 公開済み。Nextcloud App Store で `safe_html_viewer` として配布中（https://apps.nextcloud.com/apps/safe_html_viewer ）。リリースはタグ駆動（`.github/workflows/release.yml`）。経緯・内部メモは `docs/local/` を参照。
 
 ## 用語・名称
 

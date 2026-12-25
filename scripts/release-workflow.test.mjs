@@ -174,6 +174,15 @@ test('the job that holds the signing secrets runs no Node tooling and no action 
   }
 });
 
+test('a tag that does not match the version in info.xml stops the build job', () => {
+  const step = text.split(/\r?\n(?=      - )/).find((s) => s.includes('- name: Check the tag matches the app version'));
+  assert.ok(step, 'release.yml has no step comparing the tag with appinfo/info.xml');
+  assert.ok(text.indexOf(step) < text.indexOf('id: pack'), 'the check has to run before the tarball is packed');
+  assert.match(step, /GITHUB_REF_NAME/);
+  assert.match(step, /appinfo\/info\.xml/);
+  assert.match(step, /exit 1/);
+});
+
 test('Node runs only in a job that holds, writes and hands on nothing', () => {
   const nodeJobs = [...jobs.values()].filter((job) => NODE_TOOLING.test(jobText(job)));
   for (const job of nodeJobs) {
